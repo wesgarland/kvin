@@ -611,23 +611,34 @@ KVIN.prototype.unprepare$ArrayBuffer8 = function unprepare$ArrayBuffer8 (seen, p
       }
     }
   }
-  let o;
-
-  if (constructor === this.standardObjects.ArrayBuffer)
-  {
-    o = new constructor(bytes);
-    new Uint8Array(o).set(new Uint8Array(i8.buffer));
-  }
-  else if (constructor !== globalThis.Buffer)
-    o = new constructor(i8.buffer, i8.byteOffset) // eslint-disable-line;
-  else
-  {
-    /* work around nodejs deprecation warning */
-    o = Buffer.from(i8.buffer, i8.byteOffset);
-  }
+  let o = this.fromBytes(constructor, new Uint8Array(i8.buffer, i8.byteOffset, i8.byteLength))
 
   seen.push(o)
   return o;
+}
+
+/** Make an ArrayBuffer, Buffer, DataView or TypedArray whose contents are the bytes in ui8.
+ *  @param      constructor     the constructor of the value to make
+ *  @param      ui8             a Uint8Array; the value made may share its ArrayBuffer
+ */
+KVIN.prototype.fromBytes = function fromBytes (constructor, ui8) {
+  if (constructor === globalThis.ArrayBuffer) {
+    if (ui8.byteOffset === 0 && ui8.byteLength === ui8.buffer.byteLength)
+      return ui8.buffer
+    return ui8.buffer.slice(ui8.byteOffset, ui8.byteOffset + ui8.byteLength)
+  }
+
+  if (constructor === globalThis.Buffer) {
+    /* work around nodejs deprecation warning */
+    return Buffer.from(ui8.buffer, ui8.byteOffset, ui8.byteLength)
+  }
+
+  if (constructor.BYTES_PER_ELEMENT) {
+    const length = ui8.byteLength / constructor.BYTES_PER_ELEMENT
+    return new constructor(ui8.buffer, ui8.byteOffset, length) // eslint-disable-line
+  }
+
+  return new constructor(ui8.buffer, ui8.byteOffset, ui8.byteLength) // eslint-disable-line
 }
 
 /** The ab16 (array buffer 16 bit) encoding encodes TypedArrays and related types by
@@ -683,7 +694,7 @@ KVIN.prototype.unprepare$ArrayBuffer16 = function unprepare$ArrayBuffer16 (seen,
       i8[(i * 2) + 0] = i8[(i * 2) + 0] ^ i8[(i * 2) + 1]
     }
   }
-  let o = new constructor(i8.buffer, i8.byteOffset, bytes / constructor.BYTES_PER_ELEMENT) // eslint-disable-line
+  let o = this.fromBytes(constructor, new Uint8Array(i8.buffer, i8.byteOffset, i8.byteLength))
   seen.push(o)
   return o
 }
@@ -1175,25 +1186,35 @@ KVIN.prototype.prepare$ArrayBuffer = function prepare$ArrayBuffer (o) {
   let naive, naiveJSONLen;
   let ab8, ab8JSONLen;
   let ab16, ab16JSONLen;
+  let ctr = this.ctors.indexOf(o.constructor)
+  const view = ArrayBuffer.isView(o) ? o : new Uint8Array(o)
+  const hasNaive = o.BYTES_PER_ELEMENT && !/^Big/.test(o.constructor.name) /* not ArrayBuffer or DataView */
 
-  if (this.tune === "speed" || this.tune === "size" || (o.byteLength < this.typedArrayPackThreshold)) {
+  if (ctr === -1)
+    ctr = o.constructor.name
+
+  if (hasNaive
+      && (this.tune === "speed" || this.tune === "size" || (o.byteLength < this.typedArrayPackThreshold))) {
     naive = { ctr: this.ctors.indexOf(o.constructor), arg: Array.prototype.map.call(o, jsonSafeNumber) }
     if (this.tune === "speed") {
       return naive
     }
   }
 
-  naiveJSONLen = naive ? JSON.stringify(naive).length : Infinity
+  naiveJSONLen = (naive && naive.ctr !== -1) ? JSON.stringify(naive).length : Infinity
 
-  ab8 = this.prepare$ArrayBuffer8(o)
+  ab8 = this.prepare$ArrayBuffer8(view)
+  ab8.ctr = ctr
   if (this.tune !== "size") {
-    if (naive && naive.ctr !== -1 && naiveJSONLen < JSON.stringify(ab8).length) {
+    if (naive && naiveJSONLen < JSON.stringify(ab8).length) {
       return naive
     }
     return ab8
   }
 
-  ab16 = this.prepare$ArrayBuffer16(o)
+  ab16 = this.prepare$ArrayBuffer16(view)
+  if (ab16)
+    ab16.ctr = ctr
   ab8JSONLen = JSON.stringify(ab8).length;
   ab16JSONLen = ab16 ? JSON.stringify(ab16).length : Infinity
 
