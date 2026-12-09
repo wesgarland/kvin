@@ -338,6 +338,34 @@ KVIN.prototype.builtinCtorNames = [
   'Buffer', /* Node.js */
 ];
 
+/* The builtins in builtinCtorNames, referenced by name rather than through globalThis: an embedding
+ * may run KVIN with a globalThis which is not the engine's global object, such as dcp-client's
+ * bundle scope in Node.js, which has no DataView or Buffer.
+ */
+const builtinCtors = {
+  AggregateError: typeof AggregateError !== 'undefined' ? AggregateError : undefined,
+  ArrayBuffer:    typeof ArrayBuffer    !== 'undefined' ? ArrayBuffer    : undefined,
+  BigInt64Array:  typeof BigInt64Array  !== 'undefined' ? BigInt64Array  : undefined,
+  BigUint64Array: typeof BigUint64Array !== 'undefined' ? BigUint64Array : undefined,
+  DataView:       typeof DataView       !== 'undefined' ? DataView       : undefined,
+  EvalError:      typeof EvalError      !== 'undefined' ? EvalError      : undefined,
+  Float16Array:   typeof Float16Array   !== 'undefined' ? Float16Array   : undefined,
+  Map:            typeof Map            !== 'undefined' ? Map            : undefined,
+  RangeError:     typeof RangeError     !== 'undefined' ? RangeError     : undefined,
+  ReferenceError: typeof ReferenceError !== 'undefined' ? ReferenceError : undefined,
+  SyntaxError:    typeof SyntaxError    !== 'undefined' ? SyntaxError    : undefined,
+  TypeError:      typeof TypeError      !== 'undefined' ? TypeError      : undefined,
+  URIError:       typeof URIError       !== 'undefined' ? URIError       : undefined,
+  Buffer:         typeof Buffer         !== 'undefined' ? Buffer         : undefined,
+};
+
+/** The global named name: a builtin from builtinCtors, otherwise a property of globalThis */
+function globalNamed(name) {
+  if (builtinCtors.hasOwnProperty(name) && builtinCtors[name])
+    return builtinCtors[name];
+  return typeof globalThis !== 'undefined' ? globalThis[name] : undefined;
+}
+
 /** Resolve a constructor named by a string in a prepared object.
  *
  *  Looks the name up in userCtors, then the standard classes, then the globals named in
@@ -368,7 +396,7 @@ KVIN.prototype.resolveNamedConstructor = function resolveNamedConstructor (name)
   else if (this.builtinCtorNames.indexOf(name) === -1)
     throw new Error('Unknown constructor ' + name);
 
-  const ctor = typeof globalThis !== 'undefined' ? globalThis[name] : undefined;
+  const ctor = globalNamed(name);
   if (typeof ctor !== 'function')
     throw new Error('Unknown constructor ' + name);
   return ctor;
@@ -648,13 +676,13 @@ KVIN.prototype.unprepare$ArrayBuffer8 = function unprepare$ArrayBuffer8 (seen, p
  *  @param      ui8             a Uint8Array; the value made may share its ArrayBuffer
  */
 KVIN.prototype.fromBytes = function fromBytes (constructor, ui8) {
-  if (constructor === globalThis.ArrayBuffer) {
+  if (constructor === builtinCtors.ArrayBuffer) {
     if (ui8.byteOffset === 0 && ui8.byteLength === ui8.buffer.byteLength)
       return ui8.buffer
     return ui8.buffer.slice(ui8.byteOffset, ui8.byteOffset + ui8.byteLength)
   }
 
-  if (constructor === globalThis.Buffer) {
+  if (constructor && constructor === builtinCtors.Buffer) {
     /* work around nodejs deprecation warning */
     return Buffer.from(ui8.buffer, ui8.byteOffset, ui8.byteLength)
   }

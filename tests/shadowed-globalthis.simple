@@ -1,0 +1,43 @@
+#! /usr/bin/env node
+/**
+ * @file        shadowed-globalthis.simple
+ *              Test which ensures that KVIN decodes constructors it resolves by name (DataView,
+ *              ArrayBuffer, Buffer, Map) when it runs with a globalThis which is not the engine's
+ *              global object, as dcp-client's bundle scope in Node.js is.
+ * @date        Dec 2026
+ */
+'use strict';
+
+const assert = require('assert');
+const fs     = require('fs');
+const path   = require('path');
+
+const code = fs.readFileSync(path.resolve(__dirname, '../kvin.js'), 'utf8');
+const scope = { ArrayBuffer, Uint8Array }; /* a globalThis with no DataView, Buffer or Map */
+
+/* With no module system, KVIN installs itself as globalThis.KVIN */
+new Function('globalThis', code)(scope);
+const kvin = scope.KVIN;
+
+const bytes = new Uint8Array([ 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 ]);
+const values = {
+  dataView:    new DataView(bytes.buffer, 2, 5),
+  arrayBuffer: bytes.buffer.slice(0, 9),
+  buffer:      Buffer.from('hello, bundle scope'),
+  map:         new Map([ [ 'a', 1 ] ]),
+};
+
+for (const name of Object.keys(values))
+{
+  const value = values[name];
+  const back = kvin.deserialize(kvin.serialize(value));
+
+  assert.equal(back.constructor, value.constructor, name);
+  if (ArrayBuffer.isView(value) || value instanceof ArrayBuffer)
+  {
+    const b = (x) => Buffer.from(ArrayBuffer.isView(x) ? new Uint8Array(x.buffer, x.byteOffset, x.byteLength)
+                                                        : new Uint8Array(x));
+    assert.ok(b(back).equals(b(value)), name);
+  }
+  console.log(name, 'ok');
+}
