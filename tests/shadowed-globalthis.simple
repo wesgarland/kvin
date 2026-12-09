@@ -35,8 +35,11 @@ for (const name of Object.keys(values))
   assert.equal(back.constructor, value.constructor, name);
   if (ArrayBuffer.isView(value) || value instanceof ArrayBuffer)
   {
-    const b = (x) => Buffer.from(ArrayBuffer.isView(x) ? new Uint8Array(x.buffer, x.byteOffset, x.byteLength)
-                                                        : new Uint8Array(x));
+    const b = (x) => {
+      if (ArrayBuffer.isView(x))
+        return Buffer.from(x.buffer, x.byteOffset, x.byteLength);
+      return Buffer.from(x);
+    };
     assert.ok(b(back).equals(b(value)), name);
   }
   console.log(name, 'ok');
