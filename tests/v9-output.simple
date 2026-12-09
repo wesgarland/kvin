@@ -23,12 +23,15 @@ assert.ok(!JSON.stringify(v9out).includes('"b64"'));
 assert.ok(v9out.what.ps.sparse.hasOwnProperty('ab8'));
 assert.deepEqual(Array.from(v9.deserialize(JSON.stringify(v9out)).sparse), Array.from(sparse));
 
+const ab = v9.marshal(new ArrayBuffer(8));
+assert.ok(ab.what.hasOwnProperty('ab8'), 'ArrayBuffers encode as ab8, as KVIN 9.2 does');
+
 v9.islEncoding = true;
 assert.ok(v9.marshal(sparse).what.hasOwnProperty('isl8'));
 
-const ab = new KVIN();
-ab.abEncoding = true;
-const abOut = ab.marshal(sparse);
+const abKvin = new KVIN();
+abKvin.abEncoding = true;
+const abOut = abKvin.marshal(sparse);
 assert.equal(abOut._serializeVerId, 'v10');
 assert.ok(abOut.what.hasOwnProperty('ab8'));
 console.log('pass');

@@ -1650,8 +1650,8 @@ KVIN.prototype.deserialize = function deserialize (str) {
   return this.unmarshal(JSON.parse(str))
 }
 
-/* Set serializeVerId = 'v9' to produce output that KVIN v9 can read: TypedArrays are encoded with
- * ab8 or ab16 rather than base64, and ArrayBuffers as they were in v9.
+/* Set serializeVerId = 'v9' to produce output that KVIN v9 can read: TypedArrays, DataViews and
+ * ArrayBuffers are encoded with ab8 or ab16 rather than base64, as KVIN 9.2 does.
  */
 KVIN.prototype.serializeVerId = 'v10';
 
