@@ -2,7 +2,7 @@
  *  @file       kvin.js                A general-purpose library for marshaling and serializing
  *                                      ES objects.  This library is a functional superset of JSON
  *                                      and relies on JSON for speed, adding:
- *                                      - Typed Arrays with efficient spare representation
+ *                                      - Typed Arrays and ArrayBuffers, in base64
  *                                      - Sparse arrays
  *                                      - Arrays with enumerable properties
  *                                      - Object graphs with cycles
@@ -165,6 +165,17 @@ KVIN.prototype.maxFunArgs = 30000;
 /** Maximumum number of times we will repeat a re-match instead of unbounded */
 KVIN.prototype.maxReRepeat = 5000;
 
+/* Set abEncoding = true to encode TypedArrays with the ab8 and ab16 encodings (strings of 8- and
+ * 16-bit characters) instead of base64. These encodings are used regardless when serializeVerId is
+ * 'v9', because KVIN v9 cannot decode base64. Every encoding is always decoded.
+ */
+KVIN.prototype.abEncoding = false;
+
+/* Set islEncoding = true, along with abEncoding, to allow the isl8 and isl16 encodings, which leave
+ * runs of zeroes out of the ab8 and ab16 encodings.
+ */
+KVIN.prototype.islEncoding = false;
+
 const littleEndian = (function () {
   let ui16 = new Uint16Array(1)
   let ui8
@@ -267,6 +278,9 @@ KVIN.prototype.unprepare = function unprepare (seen, po, position) {
   }
   if (po.hasOwnProperty('mapKeys') || po.hasOwnProperty('mapVals')) {
     return this.unprepare$Map(seen, po, position)
+  }
+  if (po.hasOwnProperty('b64')) {
+    return this.unprepare$ArrayBufferB64(seen, po, position)
   }
   if (po.hasOwnProperty('ab16') || po.hasOwnProperty('isl16')) {
     return this.unprepare$ArrayBuffer16(seen, po, position)
@@ -645,6 +659,23 @@ KVIN.prototype.unprepare$ArrayBuffer8 = function unprepare$ArrayBuffer8 (seen, p
   return o;
 }
 
+/** The b64 encoding encodes TypedArrays and related types by converting their bytes to base64. */
+KVIN.prototype.unprepare$ArrayBufferB64 = function unprepare$ArrayBufferB64 (seen, po, _position)
+{
+  let constructor;
+
+  if (typeof po.ctr === 'string' && !po.ctr.match(/^[1-9][0-9]*$/)) {
+    constructor = this.resolveNamedConstructor(po.ctr);
+  } else {
+    constructor = this.ctors[po.ctr]
+  }
+
+  let o = this.fromBytes(constructor, this.decodeBase64(po.b64))
+
+  seen.push(o)
+  return o;
+}
+
 /** Make an ArrayBuffer, Buffer, DataView or TypedArray whose contents are the bytes in ui8.
  *  @param      constructor     the constructor of the value to make
  *  @param      ui8             a Uint8Array; the value made may share its ArrayBuffer
@@ -851,7 +882,9 @@ KVIN.prototype.prepare =  function prepare (seen, o, where) {
     return this.prepare$ArrayBuffer(o)
   }
   if (o.constructor === this.standardObjects.ArrayBuffer) {
-    return Object.assign(this.prepare$ArrayBuffer8(new Uint8Array(o)), { ctr: this.ctors.indexOf(this.standardObjects.ArrayBuffer) })
+    if (this.serializeVerId === 'v9')
+      return Object.assign(this.prepare$ArrayBuffer8(new Uint8Array(o)), { ctr: this.ctors.indexOf(this.standardObjects.ArrayBuffer) })
+    return this.prepare$ArrayBuffer(o)
   }
   if (o.constructor === Map) {
     return this.prepare$Map(seen, o, where)
@@ -1129,7 +1162,7 @@ KVIN.prototype.prepare$ArrayBuffer16 = function prepare$ArrayBuffer16 (o) {
   }
 
   let manyZeroes = '\u0000\u0000\u0000\u0000'
-  if (s.indexOf(manyZeroes) === -1) {
+  if (!this.islEncoding || s.indexOf(manyZeroes) === -1) {
     ret.ab16 = s
   } else {
     /* String looks zero-busy: represent via islands of mostly non-zero (sparse string). */
@@ -1180,7 +1213,7 @@ KVIN.prototype.prepare$ArrayBuffer8 = function prepare$ArrayBuffer8 (o) {
   s = segments.join('')
 
   let manyZeroes = '\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000'
-  if (s.indexOf(manyZeroes) === -1)
+  if (!this.islEncoding || s.indexOf(manyZeroes) === -1)
     ret.ab8 = s;
   else
   {
@@ -1208,21 +1241,24 @@ KVIN.prototype.prepare$ArrayBuffer8 = function prepare$ArrayBuffer8 (o) {
   return ret
 }
 
-/** Encode an ArrayBuffer (TypedArray) into a string, trying multiple methods to determine
+/** Encode an ArrayBuffer, DataView or TypedArray, trying multiple methods to determine
  *  optimimum size/performance.  The this.tune variable affects the behaviour of this code this:
  *
  *  "speed" - only do naive encoding: floats get represented as byte-per-digit strings
- *  "size" - try the naive, ab8, and ab16 encodings; pick the smallest
+ *  "size" - try the naive and b64 encodings (naive, ab8 and ab16 with abEncoding); pick the smallest
  *  neither - try the naive encoding if under typedArrayPackThreshold and use if smaller than
- *            ab8; otherwise, use ab8
+ *            b64 (ab8 with abEncoding); otherwise, use b64 (ab8)
+ *
+ *  Only TypedArrays have a naive encoding, and not BigInt64Array or BigUint64Array.
  */
 KVIN.prototype.prepare$ArrayBuffer = function prepare$ArrayBuffer (o) {
   let naive, naiveJSONLen;
   let ab8, ab8JSONLen;
   let ab16, ab16JSONLen;
+  let b64;
   let ctr = this.ctors.indexOf(o.constructor)
   const view = ArrayBuffer.isView(o) ? o : new Uint8Array(o)
-  const hasNaive = o.BYTES_PER_ELEMENT && !/^Big/.test(o.constructor.name) /* not ArrayBuffer or DataView */
+  const hasNaive = o.BYTES_PER_ELEMENT && !/^Big/.test(o.constructor.name)
 
   if (ctr === -1)
     ctr = o.constructor.name
@@ -1236,6 +1272,14 @@ KVIN.prototype.prepare$ArrayBuffer = function prepare$ArrayBuffer (o) {
   }
 
   naiveJSONLen = (naive && naive.ctr !== -1) ? JSON.stringify(naive).length : Infinity
+
+  if (!this.abEncoding && this.serializeVerId !== 'v9') {
+    b64 = { ctr, b64: this.encodeBase64(new Uint8Array(view.buffer, view.byteOffset, view.byteLength)) }
+    if (naive && naiveJSONLen < JSON.stringify(b64).length) {
+      return naive
+    }
+    return b64
+  }
 
   ab8 = this.prepare$ArrayBuffer8(view)
   ab8.ctr = ctr
@@ -1260,6 +1304,174 @@ KVIN.prototype.prepare$ArrayBuffer = function prepare$ArrayBuffer (o) {
   }
 
   return ab8;
+}
+
+const base64Chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
+let base64Codes  /* base64Codes[value] is the char code of a base64 digit; made on first use */
+let base64Values /* base64Values[charCode] is the value of a base64 digit, or 255; made on first use */
+
+/** Encode the bytes in a Uint8Array as base64, with the fastest method the platform has */
+KVIN.prototype.encodeBase64 = function encodeBase64 (ui8) {
+  const mss = this.stackLimit || this.maxFunArgs - 1;
+
+  if (typeof ui8.toBase64 === 'function')
+    return ui8.toBase64()
+
+  if (typeof Buffer === 'function' && typeof Buffer.from === 'function')
+    return Buffer.from(ui8.buffer, ui8.byteOffset, ui8.byteLength).toString('base64')
+
+  if (typeof btoa === 'function')
+    return btoa(stringFromCharCodes(ui8, mss))
+
+  return encodeBase64$js(ui8, mss)
+}
+
+/** Decode a base64 string into a Uint8Array which owns its whole ArrayBuffer */
+KVIN.prototype.decodeBase64 = function decodeBase64 (s) {
+  if (typeof s !== 'string' || s.length % 4 !== 0)
+    throw invalidBase64()
+
+  /* fromBase64, Buffer and atob skip whitespace, which makes the output short */
+  if (typeof Uint8Array.fromBase64 === 'function') {
+    let ui8
+
+    try {
+      ui8 = Uint8Array.fromBase64(s)
+    } catch(error) {
+      throw invalidBase64()
+    }
+    if (ui8.byteLength !== decodedLength(s))
+      throw invalidBase64()
+    return ui8
+  }
+
+  if (typeof Buffer === 'function' && typeof Buffer.from === 'function') {
+    /* Buffer also skips other characters which are not base64 digits */
+    const buf = Buffer.from(s, 'base64')
+    if (buf.byteLength !== decodedLength(s))
+      throw invalidBase64()
+    if (buf.byteOffset === 0 && buf.byteLength === buf.buffer.byteLength)
+      return new Uint8Array(buf.buffer)
+    return new Uint8Array(buf) /* small Buffers share a pool; copy out of it */
+  }
+
+  if (typeof atob === 'function') {
+    let bin
+
+    try {
+      bin = atob(s)
+    } catch(error) {
+      throw invalidBase64()
+    }
+    if (bin.length !== decodedLength(s))
+      throw invalidBase64()
+
+    const ui8 = new Uint8Array(bin.length)
+    for (let i=0; i < bin.length; i++)
+      ui8[i] = bin.charCodeAt(i)
+    return ui8
+  }
+
+  return decodeBase64$js(s)
+}
+
+function invalidBase64() {
+  return new Error('Invalid base64 encoding')
+}
+
+/** Number of bytes encoded by a base64 string whose length is a multiple of 4 */
+function decodedLength(s) {
+  const padding = s.endsWith('==') ? 2 : (s.endsWith('=') ? 1 : 0)
+  return (s.length / 4) * 3 - padding
+}
+
+/** Make a string from an array of char codes, mss codes at a time */
+function stringFromCharCodes(codes, mss) {
+  let segments = []
+
+  for (let i=0; i < codes.length; i += mss)
+    segments.push(String.fromCharCode.apply(null, codes.subarray(i, i + mss)))
+
+  return segments.join('')
+}
+
+/** Encode the bytes in a Uint8Array as base64, on platforms with no native base64 */
+function encodeBase64$js(ui8, mss) {
+  const out = new Uint8Array(Math.ceil(ui8.length / 3) * 4)
+  const whole = ui8.length - (ui8.length % 3)
+  let j = 0
+
+  if (!base64Codes) {
+    base64Codes = new Uint8Array(64)
+    for (let i=0; i < 64; i++)
+      base64Codes[i] = base64Chars.charCodeAt(i)
+  }
+
+  for (let i=0; i < whole; i += 3) {
+    const n = (ui8[i] << 16) | (ui8[i + 1] << 8) | ui8[i + 2]
+
+    out[j++] = base64Codes[(n >> 18) & 63]
+    out[j++] = base64Codes[(n >> 12) & 63]
+    out[j++] = base64Codes[(n >> 6) & 63]
+    out[j++] = base64Codes[n & 63]
+  }
+
+  if (whole < ui8.length) {
+    const n = (ui8[whole] << 16) | ((whole + 1 < ui8.length ? ui8[whole + 1] : 0) << 8)
+
+    out[j++] = base64Codes[(n >> 18) & 63]
+    out[j++] = base64Codes[(n >> 12) & 63]
+    out[j++] = whole + 1 < ui8.length ? base64Codes[(n >> 6) & 63] : 61 /* = */
+    out[j++] = 61 /* = */
+  }
+
+  return stringFromCharCodes(out, mss)
+}
+
+/** Decode a base64 string, on platforms with no native base64 */
+function decodeBase64$js(s) {
+  const ui8 = new Uint8Array(decodedLength(s))
+  const padded = s.endsWith('=') ? s.length - 4 : s.length /* where the padded quad starts */
+  let bad = 0
+
+  if (!base64Values) {
+    base64Values = new Uint8Array(128).fill(255)
+    for (let i=0; i < base64Chars.length; i++)
+      base64Values[base64Chars.charCodeAt(i)] = i
+  }
+
+  function value(i) {
+    const c = s.charCodeAt(i)
+    return c < 128 ? base64Values[c] : 255
+  }
+
+  let j = 0
+  for (let i=0; i < padded; i += 4) {
+    const a = value(i), b = value(i + 1), c = value(i + 2), d = value(i + 3)
+
+    bad |= a | b | c | d
+    ui8[j++] = (a << 2) | (b >> 4)
+    ui8[j++] = ((b & 15) << 4) | (c >> 2)
+    ui8[j++] = ((c & 3) << 6) | d
+  }
+
+  if (padded < s.length) {
+    const a = value(padded), b = value(padded + 1)
+
+    bad |= a | b
+    ui8[j++] = (a << 2) | (b >> 4)
+    if (j < ui8.length) {
+      const c = value(padded + 2)
+
+      bad |= c
+      ui8[j++] = ((b & 15) << 4) | (c >> 2)
+    }
+  }
+
+  if (bad & 0x80)
+    throw invalidBase64()
+
+  return ui8
 }
 
 /* JSON has no NaN, Infinity or -0; typed array constructors convert these strings back */
@@ -1401,6 +1613,7 @@ KVIN.prototype.unmarshal = function serialize$$unmarshal (obj) {
     case 'v7':
     case 'v8':
     case 'v9':
+    case 'v10':
       break
     default:
       throw new Error(`Cannot unmarshal ${obj._serializeVerId} objects - please update Kvin`)
@@ -1437,7 +1650,10 @@ KVIN.prototype.deserialize = function deserialize (str) {
   return this.unmarshal(JSON.parse(str))
 }
 
-KVIN.prototype.serializeVerId = 'v9';
+/* Set serializeVerId = 'v9' to produce output that KVIN v9 can read: TypedArrays are encoded with
+ * ab8 or ab16 rather than base64, and ArrayBuffers as they were in v9.
+ */
+KVIN.prototype.serializeVerId = 'v10';
 
 /* JSON-like interface */
 KVIN.prototype.parse = KVIN.prototype.deserialize;

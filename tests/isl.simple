@@ -3,6 +3,10 @@
 /* isl - islands of zeroes encoding */
 
 const kvin = require('../kvin');
+
+/* the islands encodings are opt-in */
+kvin.abEncoding = true;
+kvin.islEncoding = true;
 const howManyTotal = 1000;
 
 var F = new Float64Array(1000000);
