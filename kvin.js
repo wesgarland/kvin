@@ -225,12 +225,9 @@ KVIN.prototype.unprepare = function unprepare (seen, po, position) {
   if (po.hasOwnProperty('ctr')) {
     switch (typeof po.ctr) {
     case 'string':
-      if (!po.ctr.match(/^[A-Za-z_0-9$][A-Za-z_0-9$]*$/)) {
-        if (this.constructorAllowlist && this.constructorAllowlist.indexOf(po.ctr) === -1) {
-          throw new Error('Allowlist does not include constructor ' + po.ctr)
-        }
+      if (!po.ctr.match(/^[A-Za-z_0-9$][A-Za-z_0-9$]*$/))
         throw new Error('Invalid constructor name: ' + po.ctr)
-      }
+      /* names are resolved, and checked, in resolveNamedConstructor, below */
       break
     case 'number':
       if (!(po.ctr >= 0 && po.ctr < this.ctors.length)) {
@@ -248,7 +245,7 @@ KVIN.prototype.unprepare = function unprepare (seen, po, position) {
         po.used = true;
       else
         return JSON.parse(JSON.stringify(po.raw));
-      return Object.assign(new this.standardObjects.Object(), po.raw);
+      return defineOwnProperties(new this.standardObjects.Object(), po.raw);
     }
     return po.raw;
   }
@@ -306,6 +303,68 @@ KVIN.prototype.unprepare = function unprepare (seen, po, position) {
   throw new TypeError('Invalid preparation formula at ' + position)
 }
 
+/** Set a property of an object being unprepared. A property named __proto__ becomes an own data
+ *  property, as it is in JSON, rather than replacing the object's prototype.
+ */
+function defineOwnProperty(o, prop, value)
+{
+  if (prop === '__proto__')
+    Object.defineProperty(o, prop, { value, writable: true, enumerable: true, configurable: true });
+  else
+    o[prop] = value;
+}
+
+/** Copy the own enumerable properties of source to o with defineOwnProperty; returns o */
+function defineOwnProperties(o, source)
+{
+  for (let prop of Object.keys(source))
+    defineOwnProperty(o, prop, source[prop]);
+  return o;
+}
+
+/** Names of standard constructors, besides the standard classes, that a prepared object may name */
+KVIN.prototype.builtinCtorNames = [
+  'AggregateError', 'ArrayBuffer', 'BigInt64Array', 'BigUint64Array', 'DataView', 'EvalError',
+  'Float16Array', 'Map', 'RangeError', 'ReferenceError', 'SyntaxError', 'TypeError', 'URIError',
+  'Buffer', /* Node.js */
+];
+
+/** Resolve a constructor named by a string in a prepared object.
+ *
+ *  Looks the name up in userCtors, then the standard classes, then the globals named in
+ *  constructorAllowlist, or in builtinCtorNames when there is no allowlist; any other name is
+ *  rejected. It never calls eval, and
+ *  never resolves Function unless makeFunctions is set, because constructing Function from a
+ *  prepared object is equivalent to eval.
+ */
+KVIN.prototype.resolveNamedConstructor = function resolveNamedConstructor (name)
+{
+  if (typeof name !== 'string' || !name.match(/^[A-Za-z_$][A-Za-z_0-9$]*$/))
+    throw new Error('Invalid constructor name: ' + name);
+
+  if (this.userCtors.hasOwnProperty(name))
+    return this.userCtors[name];
+
+  if (name === 'Function' && !this.makeFunctions)
+    throw new Error('Cannot construct Function without makeFunctions');
+
+  if (this.standardObjects.hasOwnProperty(name))
+    return this.standardObjects[name];
+
+  if (this.constructorAllowlist)
+  {
+    if (this.constructorAllowlist.indexOf(name) === -1)
+      throw new Error('Allowlist does not include constructor ' + name);
+  }
+  else if (this.builtinCtorNames.indexOf(name) === -1)
+    throw new Error('Unknown constructor ' + name);
+
+  const ctor = typeof globalThis !== 'undefined' ? globalThis[name] : undefined;
+  if (typeof ctor !== 'function')
+    throw new Error('Unknown constructor ' + name);
+  return ctor;
+}
+
 KVIN.prototype.unprepare$object = function unprepare$object (seen, po, position) {
   let o
   let constructor;
@@ -321,13 +380,12 @@ KVIN.prototype.unprepare$object = function unprepare$object (seen, po, position)
   }
   
   if (typeof po.ctr === 'string' && !po.ctr.match(/^[1-9][0-9]*$/)) {
-    if (this.userCtors.hasOwnProperty(po.ctr))
-      constructor = this.userCtors[po.ctr];
-    else 
-      constructor = eval(po.ctr) /* pre-validated! */ // eslint-disable-line
+    constructor = this.resolveNamedConstructor(po.ctr);
   } else {
     constructor = this.ctors[po.ctr]
   }
+  if (constructor === this.standardObjects.Function && !this.makeFunctions)
+    throw new Error('Cannot construct Function without makeFunctions')
 
   if (po.hasOwnProperty('args'))
     o = construct(constructor, po.args);
@@ -348,7 +406,7 @@ KVIN.prototype.unprepare$object = function unprepare$object (seen, po, position)
   if (po.hasOwnProperty('ps')) {
     for (let prop in po.ps) {
       if (po.ps.hasOwnProperty(prop)) {
-        o[prop] = this.unprepare(seen, po.ps[prop], position + '.' + prop)
+        defineOwnProperty(o, prop, this.unprepare(seen, po.ps[prop], position + '.' + prop))
       }
     }
   }
@@ -457,7 +515,7 @@ KVIN.prototype.unprepare$Array = function unprepare$Array (seen, po, position, s
       let island = po.isl[prop]
       let els = Array.isArray(island.arr) ? island.arr : this.unprepare$Array(seen, island.arr, [ position, 'isl', prop ].join('.'))
 
-      if (els.length - 3 <= this.stackLimit || this.maxFunArgs) {
+      if (els.length - 3 <= (this.stackLimit || this.maxFunArgs)) {
         if (els.length && (a.length < island['@'] + els.length)) {
           a.length = island['@'] + els.length
         }
@@ -499,7 +557,7 @@ KVIN.prototype.unprepare$ArrayBuffer8 = function unprepare$ArrayBuffer8 (seen, p
   let constructor;
 
   if (typeof po.ctr === 'string' && !po.ctr.match(/^[1-9][0-9]*$/)) {
-    constructor = eval(po.ctr) /* pre-validated! */ // eslint-disable-line
+    constructor = this.resolveNamedConstructor(po.ctr);
   } else {
     constructor = this.ctors[po.ctr]
   }
@@ -548,7 +606,7 @@ KVIN.prototype.unprepare$ArrayBuffer8 = function unprepare$ArrayBuffer8 (seen, p
   let constructor;
 
   if (typeof po.ctr === 'string' && !po.ctr.match(/^[1-9][0-9]*$/)) {
-    constructor = eval(po.ctr) /* pre-validated! */ // eslint-disable-line
+    constructor = this.resolveNamedConstructor(po.ctr);
   } else {
     constructor = this.ctors[po.ctr]
   }
@@ -1009,7 +1067,7 @@ KVIN.prototype.prepare$ArrayBuffer16 = function prepare$ArrayBuffer16 (o) {
     return null
   } else  if (ret.isl16) {
     for (let i = 0; i < ret.isl16.length; i++) {
-      if (notUnicode(ret.isl16[i])) {
+      if (notUnicode(ret.isl16[i][0])) {
         return null
       }
     }
@@ -1070,16 +1128,15 @@ KVIN.prototype.prepare$ArrayBuffer8 = function prepare$ArrayBuffer8 (o) {
  *
  *  "speed" - only do naive encoding: floats get represented as byte-per-digit strings
  *  "size" - try the naive, ab8, and ab16 encodings; pick the smallest
- *  neither - try the naive encoding if under typedArrayPackThreshold and use if smaller than
- *            ab8; otherwise, use ab8
+ *  neither - ab8, as KVIN 1.2 writes it
  */
 KVIN.prototype.prepare$ArrayBuffer = function prepare$ArrayBuffer (o) {
   let naive, naiveJSONLen;
   let ab8, ab8JSONLen;
   let ab16, ab16JSONLen;
 
-  if (this.tune === "speed" || this.tune === "size" || (o.byteLength < this.typedArrayPackThreshold)) {
-    naive = { ctr: this.ctors.indexOf(o.constructor), arg: Array.prototype.slice.call(o) }
+  if (this.tune === "speed" || this.tune === "size") {
+    naive = { ctr: this.ctors.indexOf(o.constructor), arg: Array.prototype.map.call(o, jsonSafeNumber) }
     if (this.tune === "speed") {
       return naive
     }
@@ -1089,9 +1146,6 @@ KVIN.prototype.prepare$ArrayBuffer = function prepare$ArrayBuffer (o) {
 
   ab8 = this.prepare$ArrayBuffer8(o)
   if (this.tune !== "size") {
-    if (naive && naive.length < ab8.length) {
-      return naive
-    }
     return ab8
   }
 
@@ -1107,6 +1161,13 @@ KVIN.prototype.prepare$ArrayBuffer = function prepare$ArrayBuffer (o) {
   }
 
   return ab8;
+}
+
+/* JSON has no NaN, Infinity or -0; typed array constructors convert these strings back */
+function jsonSafeNumber(n) {
+  if (Object.is(n, -0))
+    return '-0'
+  return Number.isFinite(n) ? n : String(n)
 }
 
 KVIN.prototype.prepare$RegExp = function prepare$RegExp (o) {
@@ -1154,14 +1215,8 @@ function prepare$number (n) {
   return n;
 }
     
-/* Store primitives and sort-of-primitives (like object literals) directly */
-function prepare$primitive (primitive, where) {
-  switch (typeof po) {
-    case 'boolean':
-    case 'number': /* not all cases, see prepare$number */
-    case 'string':
-      return primitive;
-  }
+/* Store primitives and sort-of-primitives (like object literals) wrapped in raw, as KVIN 1.2 writes them */
+function prepare$primitive (primitive, _where) {
   return { raw: primitive };
 }
 
