@@ -656,6 +656,12 @@ KVIN.prototype.fromBytes = function fromBytes (constructor, ui8) {
     return ui8.buffer.slice(ui8.byteOffset, ui8.byteOffset + ui8.byteLength)
   }
 
+  if (constructor === this.standardObjects.ArrayBuffer) {
+    const ab = new constructor(ui8.byteLength) // eslint-disable-line
+    new Uint8Array(ab).set(ui8)
+    return ab
+  }
+
   if (constructor && constructor === builtinCtors.Buffer) {
     /* work around nodejs deprecation warning */
     return Buffer.from(ui8.buffer, ui8.byteOffset, ui8.byteLength)
@@ -844,7 +850,7 @@ KVIN.prototype.prepare =  function prepare (seen, o, where) {
   if (ArrayBuffer.isView(o)) {
     return this.prepare$ArrayBuffer(o)
   }
-  if (Object.prototype.toString.call(o) === '[object ArrayBuffer]') {
+  if (o.constructor === this.standardObjects.ArrayBuffer) {
     return Object.assign(this.prepare$ArrayBuffer8(new Uint8Array(o)), { ctr: this.ctors.indexOf(this.standardObjects.ArrayBuffer) })
   }
   if (o.constructor === Map) {
@@ -888,7 +894,7 @@ KVIN.prototype.prepare =  function prepare (seen, o, where) {
   else if (typeof o.toJSON === 'function') {
     ret.arg = o.toJSON();
     /* toJSON() is null for an invalid date, and new Date(null) is the epoch */
-    if (ret.arg === null && Object.prototype.toString.call(o) === '[object Date]')
+    if (ret.arg === null && o.constructor === this.standardObjects.Date)
       ret.arg = 'Invalid Date';
   }
   else if (o.toString !== this.standardObjects.Object.prototype.toString)
@@ -1304,7 +1310,7 @@ KVIN.prototype.prepare$Promise = function prepare$Promise(seen, promise, where)
 
 KVIN.prototype.prepare$boxedPrimitive = function prepare$boxedPrimitive (o) {
   /* new Boolean('false') is true; Numbers stay strings so that NaN and Infinity survive JSON */
-  const arg = o.constructor === Boolean ? o.valueOf() : o.toString();
+  const arg = o.constructor === this.standardObjects.Boolean ? o.valueOf() : o.toString();
   return { ctr: this.ctors.indexOf(o.constructor), arg }
 }
 
