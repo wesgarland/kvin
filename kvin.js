@@ -1389,8 +1389,7 @@ function prepare$symbol(o, seen)
   else
   {
     seen.push(o);
-    /* JSON.stringify drops undefined properties */
-    return { symbol: o.description === undefined ? null : o.description };
+    return { symbol: o.description };
   }
 }
 
