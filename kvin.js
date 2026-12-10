@@ -115,25 +115,25 @@ function KVIN(ctors)
       if (!ctor)
         continue;
       this[ctor.name] = ctor
+      this.standardObjects[ctor.name] = ctor;
       for (let i=0; i < this.ctors.length; i++)
       {
-        if (this.ctors[i].name === ctor.name)
+        if (this.ctors[i] && this.ctors[i].name === ctor.name)
           this.ctors[i] = ctor;
       }
     }
   }
   else
   {
-    for (let entry of Object.entries(ctors))
+    for (let [ name, ctor ] of Object.entries(ctors))
     {
+      if (!ctor)
+        continue;
+      this.standardObjects[name] = ctor;
       for (let i=0; i < this.ctors.length; i++)
       {
-        let [ name, ctor ] = entry;
-        if (!ctor)
-          continue;
-        if (this.ctors[i].name === name)
+        if (this.ctors[i] && this.ctors[i].name === name)
           this.ctors[i] = ctor;
-          this.standardObjects[name] = ctor;
       }
     }
   }
@@ -201,6 +201,7 @@ KVIN.prototype.ctors = [
   typeof URL !== 'undefined' ? URL : undefined, /* not part of ES => feature-test */
   Date,
   Set,
+  ArrayBuffer,
 ];
 
 KVIN.prototype.userCtors = {}; /**< name: implementation for user-defined constructors that are not props of global */
@@ -337,6 +338,34 @@ KVIN.prototype.builtinCtorNames = [
   'Buffer', /* Node.js */
 ];
 
+/* The builtins in builtinCtorNames, referenced by name rather than through globalThis: an embedding
+ * may run KVIN with a globalThis which is not the engine's global object, such as dcp-client's
+ * bundle scope in Node.js, which has no DataView or Buffer.
+ */
+const builtinCtors = {
+  AggregateError: typeof AggregateError !== 'undefined' ? AggregateError : undefined,
+  ArrayBuffer:    typeof ArrayBuffer    !== 'undefined' ? ArrayBuffer    : undefined,
+  BigInt64Array:  typeof BigInt64Array  !== 'undefined' ? BigInt64Array  : undefined,
+  BigUint64Array: typeof BigUint64Array !== 'undefined' ? BigUint64Array : undefined,
+  DataView:       typeof DataView       !== 'undefined' ? DataView       : undefined,
+  EvalError:      typeof EvalError      !== 'undefined' ? EvalError      : undefined,
+  Float16Array:   typeof Float16Array   !== 'undefined' ? Float16Array   : undefined,
+  Map:            typeof Map            !== 'undefined' ? Map            : undefined,
+  RangeError:     typeof RangeError     !== 'undefined' ? RangeError     : undefined,
+  ReferenceError: typeof ReferenceError !== 'undefined' ? ReferenceError : undefined,
+  SyntaxError:    typeof SyntaxError    !== 'undefined' ? SyntaxError    : undefined,
+  TypeError:      typeof TypeError      !== 'undefined' ? TypeError      : undefined,
+  URIError:       typeof URIError       !== 'undefined' ? URIError       : undefined,
+  Buffer:         typeof Buffer         !== 'undefined' ? Buffer         : undefined,
+};
+
+/** The global named name: a builtin from builtinCtors, otherwise a property of globalThis */
+function globalNamed(name) {
+  if (builtinCtors.hasOwnProperty(name) && builtinCtors[name])
+    return builtinCtors[name];
+  return typeof globalThis !== 'undefined' ? globalThis[name] : undefined;
+}
+
 /** Resolve a constructor named by a string in a prepared object.
  *
  *  Looks the name up in userCtors, then the standard classes, then the globals named in
@@ -367,7 +396,7 @@ KVIN.prototype.resolveNamedConstructor = function resolveNamedConstructor (name)
   else if (this.builtinCtorNames.indexOf(name) === -1)
     throw new Error('Unknown constructor ' + name);
 
-  const ctor = typeof globalThis !== 'undefined' ? globalThis[name] : undefined;
+  const ctor = globalNamed(name);
   if (typeof ctor !== 'function')
     throw new Error('Unknown constructor ' + name);
   return ctor;
@@ -429,6 +458,7 @@ KVIN.prototype.unprepare$function = function unprepare$function (seen, po, posit
   /* A function is basically a callable object */
   po.ctr = this.ctors.indexOf(Object)
   delete po.fnName
+  const seenIndex = seen.length
   obj = this.unprepare(seen, po, position)
 
   if (!this.makeFunctions) {
@@ -437,6 +467,7 @@ KVIN.prototype.unprepare$function = function unprepare$function (seen, po, posit
   }
 
   fn = (new Function('return ' + po.arg))()  // eslint-disable-line
+  seen[seenIndex] = fn
   if (po.hasOwnProperty('ps')) {
     for (let prop in po.ps) {
       fn[prop] = obj[prop]
@@ -473,7 +504,7 @@ KVIN.prototype.unprepare$Map = function unprepare$Map (seen, po, position) {
 
 function unprepare$symbol(seen, po)
 {
-  const symbol = Symbol(po.symbol);
+  const symbol = Symbol(po.symbol === null ? undefined : po.symbol);
   seen.push(symbol);
   return symbol;
 }
@@ -495,9 +526,35 @@ KVIN.prototype.unprepare$Promise = function unprepare$Promise(seen, po, how, pos
     pr.resolve = resolve;
     pr.reject  = reject;
   });
-  pr[how](this.unprepare([/* avoid seen memo */], po[how], position + '.' + how));
   seen.push(pr.promise);
+
+  /* The outcome was prepared after the rest of its graph, against a copy of the finished seen list,
+   * so it can only be unprepared once this graph is done; see prepare$Promise. */
+  const settle = () => pr[how](this.unprepare$settled(seen, po[how], position + '.' + how));
+  if (seen.pending)
+    seen.pending.push(settle);
+  else
+    settle();
   return pr.promise;
+}
+
+/**
+ * Unprepare a promise outcome against a copy of the seen list of the graph which contained the
+ * promise, then settle any promises found in the outcome itself.
+ */
+KVIN.prototype.unprepare$settled = function unprepare$settled(seen, po, position)
+{
+  const scope = seen.slice();
+  scope.pending = [];
+  const value = this.unprepare(scope, po, position);
+  settlePending(scope);
+  return value;
+}
+
+function settlePending(seen)
+{
+  while (seen.pending.length)
+    seen.pending.shift()();
 }
 
 function unprepare$bigint(arg) {
@@ -512,12 +569,15 @@ function unprepare$number(arg) {
  * arr:[] - Array of primitives of prepared objects
  * lst:N - repeat last element N times
  * ps:[] - property list
+ *
+ * @param seenAs  the value to record in the seen list in place of the array, for containers
+ *                which are prepared as arrays
  */
-KVIN.prototype.unprepare$Array = function unprepare$Array (seen, po, position) {
+KVIN.prototype.unprepare$Array = function unprepare$Array (seen, po, position, seenAs) {
   let a = []
   let last
 
-  seen.push(a)
+  seen.push(seenAs || a)
 
   for (let i = 0; i < po.arr.length; i++) {
     if (typeof po.arr[i] === 'object') {
@@ -605,18 +665,40 @@ KVIN.prototype.unprepare$ArrayBuffer8 = function unprepare$ArrayBuffer8 (seen, p
       }
     }
   }
-  let o;
-
-  if (constructor !== globalThis.Buffer)
-    o = new constructor(i8.buffer, i8.byteOffset) // eslint-disable-line;
-  else
-  {
-    /* work around nodejs deprecation warning */
-    o = Buffer.from(i8.buffer, i8.byteOffset);
-  }
+  let o = this.fromBytes(constructor, new Uint8Array(i8.buffer, i8.byteOffset, i8.byteLength))
 
   seen.push(o)
   return o;
+}
+
+/** Make an ArrayBuffer, Buffer, DataView or TypedArray whose contents are the bytes in ui8.
+ *  @param      constructor     the constructor of the value to make
+ *  @param      ui8             a Uint8Array; the value made may share its ArrayBuffer
+ */
+KVIN.prototype.fromBytes = function fromBytes (constructor, ui8) {
+  if (constructor === builtinCtors.ArrayBuffer) {
+    if (ui8.byteOffset === 0 && ui8.byteLength === ui8.buffer.byteLength)
+      return ui8.buffer
+    return ui8.buffer.slice(ui8.byteOffset, ui8.byteOffset + ui8.byteLength)
+  }
+
+  if (constructor === this.standardObjects.ArrayBuffer) {
+    const ab = new constructor(ui8.byteLength) // eslint-disable-line
+    new Uint8Array(ab).set(ui8)
+    return ab
+  }
+
+  if (constructor && constructor === builtinCtors.Buffer) {
+    /* work around nodejs deprecation warning */
+    return Buffer.from(ui8.buffer, ui8.byteOffset, ui8.byteLength)
+  }
+
+  if (constructor.BYTES_PER_ELEMENT) {
+    const length = ui8.byteLength / constructor.BYTES_PER_ELEMENT
+    return new constructor(ui8.buffer, ui8.byteOffset, length) // eslint-disable-line
+  }
+
+  return new constructor(ui8.buffer, ui8.byteOffset, ui8.byteLength) // eslint-disable-line
 }
 
 /** The ab16 (array buffer 16 bit) encoding encodes TypedArrays and related types by
@@ -662,7 +744,7 @@ KVIN.prototype.unprepare$ArrayBuffer16 = function unprepare$ArrayBuffer16 (seen,
   }
   i8 = new Int8Array(i16.buffer, i16.byteOffset, bytes)
   if (po.hasOwnProperty('eb')) {
-    i8[i8.byteLength - 1] = po.eb.charCodeAt(0)
+    i8[i8.byteLength - 1] = po.eb
   }
 
   if (!littleEndian) {
@@ -672,7 +754,7 @@ KVIN.prototype.unprepare$ArrayBuffer16 = function unprepare$ArrayBuffer16 (seen,
       i8[(i * 2) + 0] = i8[(i * 2) + 0] ^ i8[(i * 2) + 1]
     }
   }
-  let o = new constructor(i8.buffer, i8.byteOffset) // eslint-disable-line
+  let o = this.fromBytes(constructor, new Uint8Array(i8.buffer, i8.byteOffset, i8.byteLength))
   seen.push(o)
   return o
 }
@@ -736,16 +818,21 @@ KVIN.prototype.prepare$Error = function prepare$Error(seen, o, where)
     arg: o.message
   };
 
+  /* prepare already put o in the seen list; preparing each property once, in ps key order, keeps the
+   * seen list in step with unprepare$object */
+  const props = new Set();
   for (let prop of ['code', 'stack', 'lineNumber', 'fileName', 'columnNumber'])
     if (o.hasOwnProperty(prop))
-      ret.ps[prop] = o[prop];
+      props.add(prop);
   for (let prop in o)
     if (o.hasOwnProperty(prop))
-      ret.ps[prop] = o[prop];
-  if (o.cause)
-    ret.ps.cause = this.prepare(seen, o.cause, where + '.cause');
+      props.add(prop);
+  if (o.hasOwnProperty('cause'))
+    props.add('cause');
 
-  seen.push(ret);
+  for (let prop of props)
+    ret.ps[prop] = this.prepare(seen, o[prop], where + '.' + prop);
+
   return ret;
 }
 
@@ -789,6 +876,10 @@ KVIN.prototype.prepare =  function prepare (seen, o, where) {
   if (ArrayBuffer.isView(o)) {
     return this.prepare$ArrayBuffer(o)
   }
+  if (o.constructor === this.standardObjects.ArrayBuffer) {
+    /* ctr by name, which KVIN 9.0 and 9.1 decode as an empty ArrayBuffer */
+    return Object.assign(this.prepare$ArrayBuffer8(new Uint8Array(o)), { ctr: 'ArrayBuffer' })
+  }
   if (o.constructor === Map) {
     return this.prepare$Map(seen, o, where)
   }
@@ -827,8 +918,12 @@ KVIN.prototype.prepare =  function prepare (seen, o, where) {
 
   if (typeof o.toKVIN === 'function')
     return Object.assign(ret, o.toKVIN(o, this));
-  else if (typeof o.toJSON === 'function')
+  else if (typeof o.toJSON === 'function') {
     ret.arg = o.toJSON();
+    /* toJSON() is null for an invalid date, and new Date(null) is the epoch */
+    if (ret.arg === null && o.constructor === this.standardObjects.Date)
+      ret.arg = 'Invalid Date';
+  }
   else if (o.toString !== this.standardObjects.Object.prototype.toString)
     ret.arg = o.toString();
 
@@ -913,7 +1008,7 @@ KVIN.prototype.prepare =  function prepare (seen, o, where) {
     }
 
     json = JSON.stringify(pa.arr[pa.arr.length - 1])
-    if (json === lastJson) {
+    if (json === lastJson && !promisePlaceholders.has(pa.arr[pa.arr.length - 1])) {
       if (pa.arr[pa.arr.length - 2].lst) {
         pa.arr[pa.arr.length - 2].lst++
         pa.arr.length--
@@ -928,6 +1023,7 @@ KVIN.prototype.prepare =  function prepare (seen, o, where) {
 
   if (keys.length !== o.length) {
     /* sparse array or array with own properties - difference between sparse entry and value=undefined preserved */
+    let psKeys = []
     for (let j = 0; j < keys.length; j++) {
       let key = keys[j]
       let idx = +key
@@ -944,17 +1040,18 @@ KVIN.prototype.prepare =  function prepare (seen, o, where) {
           island.arr.push(o[k])
         }
         j += island.arr.length - 1
-        if (island.arr.length >= this.scanArrayThreshold) {
-          let tmp = this.prepare(seen, island.arr, where + '.' + 'isl@' + (j - island.arr.length))
-          if (tmp.hasOwnProperty('arr')) {
-            island.arr = tmp
-          } else {
-            pa.isl.push(island)
-          }
+        /* islands left as plain arrays are serialized by JSON.stringify alone */
+        if (island.arr.length >= this.scanArrayThreshold || !island.arr.every(el => el === null || (typeof el !== 'object' && this.isPrimitiveLike(el)))) {
+          island.arr = this.prepare(seen, island.arr, where + '.' + 'isl@' + idx)
         }
         pa.isl.push(island)
         continue
       }
+      psKeys.push(key)
+    }
+
+    /* unprepare$Array reads every island before any property, so prepare them in that order */
+    for (let key of psKeys) {
       if (!pa.hasOwnProperty('ps')) {
         pa.ps = {}
       }
@@ -983,10 +1080,13 @@ KVIN.prototype.prepare =  function prepare (seen, o, where) {
 
   let pm = { mapKeys: [], mapVals: [] }
 
+  /* unprepare$Map rebuilds these arrays with unprepare$Array, which puts each on the seen list */
   let mapKeyArr = Array.from(o.keys());
+  seen.push(mapKeyArr);
   pm.mapKeys = this.prepare$Array(seen, mapKeyArr, where);
 
   let mapValArr = Array.from(o.values());
+  seen.push(mapValArr);
   pm.mapVals = this.prepare$Array(seen, mapValArr, where);
 
   let keys = Object.keys(o)
@@ -1147,25 +1247,35 @@ KVIN.prototype.prepare$ArrayBuffer = function prepare$ArrayBuffer (o) {
   let naive, naiveJSONLen;
   let ab8, ab8JSONLen;
   let ab16, ab16JSONLen;
+  let ctr = this.ctors.indexOf(o.constructor)
+  const view = ArrayBuffer.isView(o) ? o : new Uint8Array(o)
+  const hasNaive = o.BYTES_PER_ELEMENT && !/^Big/.test(o.constructor.name) /* not ArrayBuffer or DataView */
 
-  if (this.tune === "speed" || this.tune === "size" || (o.byteLength < this.typedArrayPackThreshold)) {
+  if (ctr === -1)
+    ctr = o.constructor.name
+
+  if (hasNaive
+      && (this.tune === "speed" || this.tune === "size" || (o.byteLength < this.typedArrayPackThreshold))) {
     naive = { ctr: this.ctors.indexOf(o.constructor), arg: Array.prototype.map.call(o, jsonSafeNumber) }
     if (this.tune === "speed") {
       return naive
     }
   }
 
-  naiveJSONLen = naive ? JSON.stringify(naive).length : Infinity
+  naiveJSONLen = (naive && naive.ctr !== -1) ? JSON.stringify(naive).length : Infinity
 
-  ab8 = this.prepare$ArrayBuffer8(o)
+  ab8 = this.prepare$ArrayBuffer8(view)
+  ab8.ctr = ctr
   if (this.tune !== "size") {
-    if (naive && naive.ctr !== -1 && naiveJSONLen < JSON.stringify(ab8).length) {
+    if (naive && naiveJSONLen < JSON.stringify(ab8).length) {
       return naive
     }
     return ab8
   }
 
-  ab16 = this.prepare$ArrayBuffer16(o)
+  ab16 = this.prepare$ArrayBuffer16(view)
+  if (ab16)
+    ab16.ctr = ctr
   ab8JSONLen = JSON.stringify(ab8).length;
   ab16JSONLen = ab16 ? JSON.stringify(ab16).length : Infinity
 
@@ -1206,25 +1316,40 @@ KVIN.prototype.prepare$Set = function prepare$Set (seen, set, where) {
   };
 }
 
-KVIN.prototype.unprepare$Set = function prepare$Set (seen, po, position) {
-  const arr = this.unprepare$Array(seen, po.set, position);
-  return new Set(arr);
+KVIN.prototype.unprepare$Set = function unprepare$Set (seen, po, position) {
+  const set = new Set();
+  for (let element of this.unprepare$Array(seen, po.set, position, set))
+    set.add(element);
+  return set;
 }
+
+/* Prepared promises are empty until they settle, so they must not be run-length encoded as repeats */
+const promisePlaceholders = new WeakSet();
 
 KVIN.prototype.prepare$Promise = function prepare$Promise(seen, promise, where)
 {
   if (!seen.promises)
     throw new Error(`synchronous invocation cannot marshal Promise ${where}`);
   const ret = { /* placeholder */ };
-  promise
-    .catch(error => ret.reject  = this.prepare(seen, error, where + '$reject'))
-    .then (value => ret.resolve = this.prepare(seen, value, where + '$resolve'));
-  seen.promises.push(promise);
+  promisePlaceholders.add(ret);
+
+  /* Outcomes settle after the synchronous part of marshal has finished, so seen holds the whole
+   * graph by then. Each outcome is prepared against its own copy, so its back-references to the
+   * graph are valid no matter in which order promises settle. */
+  const prepareOutcome = (how, value) => {
+    const scope = seen.slice();
+    scope.promises = seen.promises;
+    ret[how] = this.prepare(scope, value, where + '$' + how);
+  };
+  seen.promises.push(promise.then(value => prepareOutcome('resolve', value),
+                                  error => prepareOutcome('reject',  error)));
   return ret;
 }
 
 KVIN.prototype.prepare$boxedPrimitive = function prepare$boxedPrimitive (o) {
-  return { ctr: this.ctors.indexOf(o.constructor), arg: o.toString() }
+  /* new Boolean('false') is true; Numbers stay strings so that NaN and Infinity survive JSON */
+  const arg = o.constructor === this.standardObjects.Boolean ? o.valueOf() : o.toString();
+  return { ctr: this.ctors.indexOf(o.constructor), arg }
 }
 
 function prepare$bigint (n) {
@@ -1292,7 +1417,14 @@ KVIN.prototype.marshalAsync = async function serialize$$marshalAsync(value)
   seen.promises = [];
 
   const marshalledObject = this.marshal(value, seen);
-  await Promise.allSettled(seen.promises);
+
+  /* preparing an outcome can find more promises */
+  for (let settled = 0; settled < seen.promises.length;)
+  {
+    const batch = seen.promises.slice(settled);
+    settled = seen.promises.length;
+    await Promise.allSettled(batch);
+  }
   return marshalledObject;
 }
 
@@ -1318,7 +1450,11 @@ KVIN.prototype.unmarshal = function serialize$$unmarshal (obj) {
     default:
       throw new Error(`Cannot unmarshal ${obj._serializeVerId} objects - please update Kvin`)
   }
-  return this.unprepare([], obj.what, 'top')
+  const seen = [];
+  seen.pending = [];
+  const value = this.unprepare(seen, obj.what, 'top');
+  settlePending(seen);
+  return value;
 }
 
 /** Serialize a value.

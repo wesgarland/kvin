@@ -1,0 +1,35 @@
+#! /usr/bin/env node
+/**
+ * @file        decode-legacy.simple
+ *              Test which ensures that KVIN decodes the ab8, isl8, ab16 and isl16 TypedArray
+ *              encodings, which it no longer produces by default, from data produced by KVIN v9.
+ * @date        Dec 2026
+ */
+'use strict';
+
+const assert = require('assert');
+const kvin = require('../kvin');
+
+/* serialized by KVIN v9 (git 9982d1a) */
+const samples = {
+  ab8:    [ '{"_serializeVerId":"v9","what":{"ctr":2,"ab8":"\\u0001\\u0002\\u0003\\u0004\\u0005\\u0006\\u0007\\b\\t\\n\\u000b"}}',
+            new Uint8Array([ 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11 ]) ],
+  isl8:   [ '{"_serializeVerId":"v9","what":{"ctr":2,"isl8":[{"0":"\\u0007","@":3},{"0":"È","@":40},{"0":"\\u0001","@":63}],"len":64}}',
+            (() => { const a = new Uint8Array(64); a[3] = 7; a[40] = 200; a[63] = 1; return a; })() ],
+  ab16:   [ '{"_serializeVerId":"v9","what":{"ctr":5,"ab16":"A䉃空 12345"}}',
+            new Uint16Array([ 0x41, 0x4243, 0x7a7a, 0x20, 0x31, 0x32, 0x33, 0x34, 0x35 ]) ],
+  ab16eb: [ '{"_serializeVerId":"v9","what":{"ctr":2,"ab16":"䉁䑃","eb":69}}',
+            new Uint8Array([ 0x41, 0x42, 0x43, 0x44, 0x45 ]) ],
+  isl16:  [ '{"_serializeVerId":"v9","what":{"ctr":5,"isl16":[{"0":"AB","@":2},{"0":"C","@":20}],"len":64}}',
+            (() => { const a = new Uint16Array(32); a[2] = 0x41; a[3] = 0x42; a[20] = 0x43; return a; })() ],
+};
+
+for (const name of Object.keys(samples))
+{
+  const [ serialized, expected ] = samples[name];
+  const got = kvin.deserialize(serialized);
+
+  assert.equal(got.constructor, expected.constructor, name);
+  assert.deepEqual(Array.from(got), Array.from(expected), name);
+  console.log(name, 'ok');
+}
