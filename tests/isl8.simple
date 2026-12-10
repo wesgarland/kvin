@@ -13,6 +13,10 @@
 'use strict';
 const kvin = require('../kvin');
 
+/* the islands encodings are opt-in */
+kvin.abEncoding = true;
+kvin.islEncoding = true;
+
 const F = new Float64Array(1E5);
 
 for (let i=Math.floor(F.length * 0.1); i < F.length * 0.9; i++)

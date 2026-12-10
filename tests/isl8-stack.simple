@@ -10,6 +10,10 @@
 
 const fs = require('fs');
 const KVIN=require('../kvin');
+
+/* the islands encodings are opt-in */
+KVIN.abEncoding = true;
+KVIN.islEncoding = true;
 const buf1 = fs.readFileSync("../test-resources/pythonmonkey-1.1.0-cp38-cp38-manylinux_2_31_x86_64.whl");
 const ser=KVIN.serialize(buf1);
 const buf2 = KVIN.deserialize(ser);

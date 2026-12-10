@@ -2,7 +2,7 @@
  *  @file       kvin.js                A general-purpose library for marshaling and serializing
  *                                      ES objects.  This library is a functional superset of JSON
  *                                      and relies on JSON for speed, adding:
- *                                      - Typed Arrays with efficient spare representation
+ *                                      - Typed Arrays and ArrayBuffers, in base64
  *                                      - Sparse arrays
  *                                      - Arrays with enumerable properties
  *                                      - Object graphs with cycles
@@ -115,25 +115,25 @@ function KVIN(ctors)
       if (!ctor)
         continue;
       this[ctor.name] = ctor
+      this.standardObjects[ctor.name] = ctor;
       for (let i=0; i < this.ctors.length; i++)
       {
-        if (this.ctors[i].name === ctor.name)
+        if (this.ctors[i] && this.ctors[i].name === ctor.name)
           this.ctors[i] = ctor;
       }
     }
   }
   else
   {
-    for (let entry of Object.entries(ctors))
+    for (let [ name, ctor ] of Object.entries(ctors))
     {
+      if (!ctor)
+        continue;
+      this.standardObjects[name] = ctor;
       for (let i=0; i < this.ctors.length; i++)
       {
-        let [ name, ctor ] = entry;
-        if (!ctor)
-          continue;
-        if (this.ctors[i].name === name)
+        if (this.ctors[i] && this.ctors[i].name === name)
           this.ctors[i] = ctor;
-          this.standardObjects[name] = ctor;
       }
     }
   }
@@ -164,6 +164,16 @@ KVIN.prototype.scanArrayThreshold = 8
 KVIN.prototype.maxFunArgs = 30000;
 /** Maximumum number of times we will repeat a re-match instead of unbounded */
 KVIN.prototype.maxReRepeat = 5000;
+
+/* Set abEncoding = true to encode TypedArrays with the ab8 and ab16 encodings (strings of 8- and
+ * 16-bit characters) instead of base64. Every encoding is always decoded.
+ */
+KVIN.prototype.abEncoding = false;
+
+/* Set islEncoding = true, along with abEncoding, to allow the isl8 and isl16 encodings, which leave
+ * runs of zeroes out of the ab8 and ab16 encodings.
+ */
+KVIN.prototype.islEncoding = false;
 
 const littleEndian = (function () {
   let ui16 = new Uint16Array(1)
@@ -201,6 +211,7 @@ KVIN.prototype.ctors = [
   typeof URL !== 'undefined' ? URL : undefined, /* not part of ES => feature-test */
   Date,
   Set,
+  ArrayBuffer,
 ];
 
 KVIN.prototype.userCtors = {}; /**< name: implementation for user-defined constructors that are not props of global */
@@ -266,6 +277,9 @@ KVIN.prototype.unprepare = function unprepare (seen, po, position) {
   }
   if (po.hasOwnProperty('mapKeys') || po.hasOwnProperty('mapVals')) {
     return this.unprepare$Map(seen, po, position)
+  }
+  if (po.hasOwnProperty('b64')) {
+    return this.unprepare$ArrayBufferB64(seen, po, position)
   }
   if (po.hasOwnProperty('ab16') || po.hasOwnProperty('isl16')) {
     return this.unprepare$ArrayBuffer16(seen, po, position)
@@ -337,6 +351,34 @@ KVIN.prototype.builtinCtorNames = [
   'Buffer', /* Node.js */
 ];
 
+/* The builtins in builtinCtorNames, referenced by name rather than through globalThis: an embedding
+ * may run KVIN with a globalThis which is not the engine's global object, such as dcp-client's
+ * bundle scope in Node.js, which has no DataView or Buffer.
+ */
+const builtinCtors = {
+  AggregateError: typeof AggregateError !== 'undefined' ? AggregateError : undefined,
+  ArrayBuffer:    typeof ArrayBuffer    !== 'undefined' ? ArrayBuffer    : undefined,
+  BigInt64Array:  typeof BigInt64Array  !== 'undefined' ? BigInt64Array  : undefined,
+  BigUint64Array: typeof BigUint64Array !== 'undefined' ? BigUint64Array : undefined,
+  DataView:       typeof DataView       !== 'undefined' ? DataView       : undefined,
+  EvalError:      typeof EvalError      !== 'undefined' ? EvalError      : undefined,
+  Float16Array:   typeof Float16Array   !== 'undefined' ? Float16Array   : undefined,
+  Map:            typeof Map            !== 'undefined' ? Map            : undefined,
+  RangeError:     typeof RangeError     !== 'undefined' ? RangeError     : undefined,
+  ReferenceError: typeof ReferenceError !== 'undefined' ? ReferenceError : undefined,
+  SyntaxError:    typeof SyntaxError    !== 'undefined' ? SyntaxError    : undefined,
+  TypeError:      typeof TypeError      !== 'undefined' ? TypeError      : undefined,
+  URIError:       typeof URIError       !== 'undefined' ? URIError       : undefined,
+  Buffer:         typeof Buffer         !== 'undefined' ? Buffer         : undefined,
+};
+
+/** The global named name: a builtin from builtinCtors, otherwise a property of globalThis */
+function globalNamed(name) {
+  if (builtinCtors.hasOwnProperty(name) && builtinCtors[name])
+    return builtinCtors[name];
+  return typeof globalThis !== 'undefined' ? globalThis[name] : undefined;
+}
+
 /** Resolve a constructor named by a string in a prepared object.
  *
  *  Looks the name up in userCtors, then the standard classes, then the globals named in
@@ -367,7 +409,7 @@ KVIN.prototype.resolveNamedConstructor = function resolveNamedConstructor (name)
   else if (this.builtinCtorNames.indexOf(name) === -1)
     throw new Error('Unknown constructor ' + name);
 
-  const ctor = typeof globalThis !== 'undefined' ? globalThis[name] : undefined;
+  const ctor = globalNamed(name);
   if (typeof ctor !== 'function')
     throw new Error('Unknown constructor ' + name);
   return ctor;
@@ -429,6 +471,7 @@ KVIN.prototype.unprepare$function = function unprepare$function (seen, po, posit
   /* A function is basically a callable object */
   po.ctr = this.ctors.indexOf(Object)
   delete po.fnName
+  const seenIndex = seen.length
   obj = this.unprepare(seen, po, position)
 
   if (!this.makeFunctions) {
@@ -437,6 +480,7 @@ KVIN.prototype.unprepare$function = function unprepare$function (seen, po, posit
   }
 
   fn = (new Function('return ' + po.arg))()  // eslint-disable-line
+  seen[seenIndex] = fn
   if (po.hasOwnProperty('ps')) {
     for (let prop in po.ps) {
       fn[prop] = obj[prop]
@@ -473,7 +517,7 @@ KVIN.prototype.unprepare$Map = function unprepare$Map (seen, po, position) {
 
 function unprepare$symbol(seen, po)
 {
-  const symbol = Symbol(po.symbol);
+  const symbol = Symbol(po.symbol === null ? undefined : po.symbol);
   seen.push(symbol);
   return symbol;
 }
@@ -495,9 +539,35 @@ KVIN.prototype.unprepare$Promise = function unprepare$Promise(seen, po, how, pos
     pr.resolve = resolve;
     pr.reject  = reject;
   });
-  pr[how](this.unprepare([/* avoid seen memo */], po[how], position + '.' + how));
   seen.push(pr.promise);
+
+  /* The outcome was prepared after the rest of its graph, against a copy of the finished seen list,
+   * so it can only be unprepared once this graph is done; see prepare$Promise. */
+  const settle = () => pr[how](this.unprepare$settled(seen, po[how], position + '.' + how));
+  if (seen.pending)
+    seen.pending.push(settle);
+  else
+    settle();
   return pr.promise;
+}
+
+/**
+ * Unprepare a promise outcome against a copy of the seen list of the graph which contained the
+ * promise, then settle any promises found in the outcome itself.
+ */
+KVIN.prototype.unprepare$settled = function unprepare$settled(seen, po, position)
+{
+  const scope = seen.slice();
+  scope.pending = [];
+  const value = this.unprepare(scope, po, position);
+  settlePending(scope);
+  return value;
+}
+
+function settlePending(seen)
+{
+  while (seen.pending.length)
+    seen.pending.shift()();
 }
 
 function unprepare$bigint(arg) {
@@ -512,12 +582,15 @@ function unprepare$number(arg) {
  * arr:[] - Array of primitives of prepared objects
  * lst:N - repeat last element N times
  * ps:[] - property list
+ *
+ * @param seenAs  the value to record in the seen list in place of the array, for containers
+ *                which are prepared as arrays
  */
-KVIN.prototype.unprepare$Array = function unprepare$Array (seen, po, position) {
+KVIN.prototype.unprepare$Array = function unprepare$Array (seen, po, position, seenAs) {
   let a = []
   let last
 
-  seen.push(a)
+  seen.push(seenAs || a)
 
   for (let i = 0; i < po.arr.length; i++) {
     if (typeof po.arr[i] === 'object') {
@@ -605,18 +678,57 @@ KVIN.prototype.unprepare$ArrayBuffer8 = function unprepare$ArrayBuffer8 (seen, p
       }
     }
   }
-  let o;
-
-  if (constructor !== globalThis.Buffer)
-    o = new constructor(i8.buffer, i8.byteOffset) // eslint-disable-line;
-  else
-  {
-    /* work around nodejs deprecation warning */
-    o = Buffer.from(i8.buffer, i8.byteOffset);
-  }
+  let o = this.fromBytes(constructor, new Uint8Array(i8.buffer, i8.byteOffset, i8.byteLength))
 
   seen.push(o)
   return o;
+}
+
+/** The b64 encoding encodes TypedArrays and related types by converting their bytes to base64. */
+KVIN.prototype.unprepare$ArrayBufferB64 = function unprepare$ArrayBufferB64 (seen, po, _position)
+{
+  let constructor;
+
+  if (typeof po.ctr === 'string' && !po.ctr.match(/^[1-9][0-9]*$/)) {
+    constructor = this.resolveNamedConstructor(po.ctr);
+  } else {
+    constructor = this.ctors[po.ctr]
+  }
+
+  let o = this.fromBytes(constructor, this.decodeBase64(po.b64))
+
+  seen.push(o)
+  return o;
+}
+
+/** Make an ArrayBuffer, Buffer, DataView or TypedArray whose contents are the bytes in ui8.
+ *  @param      constructor     the constructor of the value to make
+ *  @param      ui8             a Uint8Array; the value made may share its ArrayBuffer
+ */
+KVIN.prototype.fromBytes = function fromBytes (constructor, ui8) {
+  if (constructor === builtinCtors.ArrayBuffer) {
+    if (ui8.byteOffset === 0 && ui8.byteLength === ui8.buffer.byteLength)
+      return ui8.buffer
+    return ui8.buffer.slice(ui8.byteOffset, ui8.byteOffset + ui8.byteLength)
+  }
+
+  if (constructor === this.standardObjects.ArrayBuffer) {
+    const ab = new constructor(ui8.byteLength) // eslint-disable-line
+    new Uint8Array(ab).set(ui8)
+    return ab
+  }
+
+  if (constructor && constructor === builtinCtors.Buffer) {
+    /* work around nodejs deprecation warning */
+    return Buffer.from(ui8.buffer, ui8.byteOffset, ui8.byteLength)
+  }
+
+  if (constructor.BYTES_PER_ELEMENT) {
+    const length = ui8.byteLength / constructor.BYTES_PER_ELEMENT
+    return new constructor(ui8.buffer, ui8.byteOffset, length) // eslint-disable-line
+  }
+
+  return new constructor(ui8.buffer, ui8.byteOffset, ui8.byteLength) // eslint-disable-line
 }
 
 /** The ab16 (array buffer 16 bit) encoding encodes TypedArrays and related types by
@@ -662,7 +774,7 @@ KVIN.prototype.unprepare$ArrayBuffer16 = function unprepare$ArrayBuffer16 (seen,
   }
   i8 = new Int8Array(i16.buffer, i16.byteOffset, bytes)
   if (po.hasOwnProperty('eb')) {
-    i8[i8.byteLength - 1] = po.eb.charCodeAt(0)
+    i8[i8.byteLength - 1] = po.eb
   }
 
   if (!littleEndian) {
@@ -672,7 +784,7 @@ KVIN.prototype.unprepare$ArrayBuffer16 = function unprepare$ArrayBuffer16 (seen,
       i8[(i * 2) + 0] = i8[(i * 2) + 0] ^ i8[(i * 2) + 1]
     }
   }
-  let o = new constructor(i8.buffer, i8.byteOffset) // eslint-disable-line
+  let o = this.fromBytes(constructor, new Uint8Array(i8.buffer, i8.byteOffset, i8.byteLength))
   seen.push(o)
   return o
 }
@@ -736,16 +848,21 @@ KVIN.prototype.prepare$Error = function prepare$Error(seen, o, where)
     arg: o.message
   };
 
+  /* prepare already put o in the seen list; preparing each property once, in ps key order, keeps the
+   * seen list in step with unprepare$object */
+  const props = new Set();
   for (let prop of ['code', 'stack', 'lineNumber', 'fileName', 'columnNumber'])
     if (o.hasOwnProperty(prop))
-      ret.ps[prop] = o[prop];
+      props.add(prop);
   for (let prop in o)
     if (o.hasOwnProperty(prop))
-      ret.ps[prop] = o[prop];
-  if (o.cause)
-    ret.ps.cause = this.prepare(seen, o.cause, where + '.cause');
+      props.add(prop);
+  if (o.hasOwnProperty('cause'))
+    props.add('cause');
 
-  seen.push(ret);
+  for (let prop of props)
+    ret.ps[prop] = this.prepare(seen, o[prop], where + '.' + prop);
+
   return ret;
 }
 
@@ -789,6 +906,9 @@ KVIN.prototype.prepare =  function prepare (seen, o, where) {
   if (ArrayBuffer.isView(o)) {
     return this.prepare$ArrayBuffer(o)
   }
+  if (o.constructor === this.standardObjects.ArrayBuffer) {
+    return this.prepare$ArrayBuffer(o)
+  }
   if (o.constructor === Map) {
     return this.prepare$Map(seen, o, where)
   }
@@ -827,8 +947,12 @@ KVIN.prototype.prepare =  function prepare (seen, o, where) {
 
   if (typeof o.toKVIN === 'function')
     return Object.assign(ret, o.toKVIN(o, this));
-  else if (typeof o.toJSON === 'function')
+  else if (typeof o.toJSON === 'function') {
     ret.arg = o.toJSON();
+    /* toJSON() is null for an invalid date, and new Date(null) is the epoch */
+    if (ret.arg === null && o.constructor === this.standardObjects.Date)
+      ret.arg = 'Invalid Date';
+  }
   else if (o.toString !== this.standardObjects.Object.prototype.toString)
     ret.arg = o.toString();
 
@@ -913,7 +1037,7 @@ KVIN.prototype.prepare =  function prepare (seen, o, where) {
     }
 
     json = JSON.stringify(pa.arr[pa.arr.length - 1])
-    if (json === lastJson) {
+    if (json === lastJson && !promisePlaceholders.has(pa.arr[pa.arr.length - 1])) {
       if (pa.arr[pa.arr.length - 2].lst) {
         pa.arr[pa.arr.length - 2].lst++
         pa.arr.length--
@@ -928,6 +1052,7 @@ KVIN.prototype.prepare =  function prepare (seen, o, where) {
 
   if (keys.length !== o.length) {
     /* sparse array or array with own properties - difference between sparse entry and value=undefined preserved */
+    let psKeys = []
     for (let j = 0; j < keys.length; j++) {
       let key = keys[j]
       let idx = +key
@@ -944,17 +1069,18 @@ KVIN.prototype.prepare =  function prepare (seen, o, where) {
           island.arr.push(o[k])
         }
         j += island.arr.length - 1
-        if (island.arr.length >= this.scanArrayThreshold) {
-          let tmp = this.prepare(seen, island.arr, where + '.' + 'isl@' + (j - island.arr.length))
-          if (tmp.hasOwnProperty('arr')) {
-            island.arr = tmp
-          } else {
-            pa.isl.push(island)
-          }
+        /* islands left as plain arrays are serialized by JSON.stringify alone */
+        if (island.arr.length >= this.scanArrayThreshold || !island.arr.every(el => el === null || (typeof el !== 'object' && this.isPrimitiveLike(el)))) {
+          island.arr = this.prepare(seen, island.arr, where + '.' + 'isl@' + idx)
         }
         pa.isl.push(island)
         continue
       }
+      psKeys.push(key)
+    }
+
+    /* unprepare$Array reads every island before any property, so prepare them in that order */
+    for (let key of psKeys) {
       if (!pa.hasOwnProperty('ps')) {
         pa.ps = {}
       }
@@ -983,10 +1109,13 @@ KVIN.prototype.prepare =  function prepare (seen, o, where) {
 
   let pm = { mapKeys: [], mapVals: [] }
 
+  /* unprepare$Map rebuilds these arrays with unprepare$Array, which puts each on the seen list */
   let mapKeyArr = Array.from(o.keys());
+  seen.push(mapKeyArr);
   pm.mapKeys = this.prepare$Array(seen, mapKeyArr, where);
 
   let mapValArr = Array.from(o.values());
+  seen.push(mapValArr);
   pm.mapVals = this.prepare$Array(seen, mapValArr, where);
 
   let keys = Object.keys(o)
@@ -1056,7 +1185,7 @@ KVIN.prototype.prepare$ArrayBuffer16 = function prepare$ArrayBuffer16 (o) {
   }
 
   let manyZeroes = '\u0000\u0000\u0000\u0000'
-  if (s.indexOf(manyZeroes) === -1) {
+  if (!this.islEncoding || s.indexOf(manyZeroes) === -1) {
     ret.ab16 = s
   } else {
     /* String looks zero-busy: represent via islands of mostly non-zero (sparse string). */
@@ -1107,7 +1236,7 @@ KVIN.prototype.prepare$ArrayBuffer8 = function prepare$ArrayBuffer8 (o) {
   s = segments.join('')
 
   let manyZeroes = '\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000'
-  if (s.indexOf(manyZeroes) === -1)
+  if (!this.islEncoding || s.indexOf(manyZeroes) === -1)
     ret.ab8 = s;
   else
   {
@@ -1135,37 +1264,58 @@ KVIN.prototype.prepare$ArrayBuffer8 = function prepare$ArrayBuffer8 (o) {
   return ret
 }
 
-/** Encode an ArrayBuffer (TypedArray) into a string, trying multiple methods to determine
+/** Encode an ArrayBuffer, DataView or TypedArray, trying multiple methods to determine
  *  optimimum size/performance.  The this.tune variable affects the behaviour of this code this:
  *
  *  "speed" - only do naive encoding: floats get represented as byte-per-digit strings
- *  "size" - try the naive, ab8, and ab16 encodings; pick the smallest
+ *  "size" - try the naive and b64 encodings (naive, ab8 and ab16 with abEncoding); pick the smallest
  *  neither - try the naive encoding if under typedArrayPackThreshold and use if smaller than
- *            ab8; otherwise, use ab8
+ *            b64 (ab8 with abEncoding); otherwise, use b64 (ab8)
+ *
+ *  Only TypedArrays have a naive encoding, and not BigInt64Array or BigUint64Array.
  */
 KVIN.prototype.prepare$ArrayBuffer = function prepare$ArrayBuffer (o) {
   let naive, naiveJSONLen;
   let ab8, ab8JSONLen;
   let ab16, ab16JSONLen;
+  let b64;
+  let ctr = this.ctors.indexOf(o.constructor)
+  const view = ArrayBuffer.isView(o) ? o : new Uint8Array(o)
+  const hasNaive = o.BYTES_PER_ELEMENT && !/^Big/.test(o.constructor.name)
 
-  if (this.tune === "speed" || this.tune === "size" || (o.byteLength < this.typedArrayPackThreshold)) {
+  if (ctr === -1)
+    ctr = o.constructor.name
+
+  if (hasNaive
+      && (this.tune === "speed" || this.tune === "size" || (o.byteLength < this.typedArrayPackThreshold))) {
     naive = { ctr: this.ctors.indexOf(o.constructor), arg: Array.prototype.map.call(o, jsonSafeNumber) }
     if (this.tune === "speed") {
       return naive
     }
   }
 
-  naiveJSONLen = naive ? JSON.stringify(naive).length : Infinity
+  naiveJSONLen = (naive && naive.ctr !== -1) ? JSON.stringify(naive).length : Infinity
 
-  ab8 = this.prepare$ArrayBuffer8(o)
+  if (!this.abEncoding) {
+    b64 = { ctr, b64: this.encodeBase64(new Uint8Array(view.buffer, view.byteOffset, view.byteLength)) }
+    if (naive && naiveJSONLen < JSON.stringify(b64).length) {
+      return naive
+    }
+    return b64
+  }
+
+  ab8 = this.prepare$ArrayBuffer8(view)
+  ab8.ctr = ctr
   if (this.tune !== "size") {
-    if (naive && naive.ctr !== -1 && naiveJSONLen < JSON.stringify(ab8).length) {
+    if (naive && naiveJSONLen < JSON.stringify(ab8).length) {
       return naive
     }
     return ab8
   }
 
-  ab16 = this.prepare$ArrayBuffer16(o)
+  ab16 = this.prepare$ArrayBuffer16(view)
+  if (ab16)
+    ab16.ctr = ctr
   ab8JSONLen = JSON.stringify(ab8).length;
   ab16JSONLen = ab16 ? JSON.stringify(ab16).length : Infinity
 
@@ -1177,6 +1327,174 @@ KVIN.prototype.prepare$ArrayBuffer = function prepare$ArrayBuffer (o) {
   }
 
   return ab8;
+}
+
+const base64Chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
+let base64Codes  /* base64Codes[value] is the char code of a base64 digit; made on first use */
+let base64Values /* base64Values[charCode] is the value of a base64 digit, or 255; made on first use */
+
+/** Encode the bytes in a Uint8Array as base64, with the fastest method the platform has */
+KVIN.prototype.encodeBase64 = function encodeBase64 (ui8) {
+  const mss = this.stackLimit || this.maxFunArgs - 1;
+
+  if (typeof ui8.toBase64 === 'function')
+    return ui8.toBase64()
+
+  if (typeof Buffer === 'function' && typeof Buffer.from === 'function')
+    return Buffer.from(ui8.buffer, ui8.byteOffset, ui8.byteLength).toString('base64')
+
+  if (typeof btoa === 'function')
+    return btoa(stringFromCharCodes(ui8, mss))
+
+  return encodeBase64$js(ui8, mss)
+}
+
+/** Decode a base64 string into a Uint8Array which owns its whole ArrayBuffer */
+KVIN.prototype.decodeBase64 = function decodeBase64 (s) {
+  if (typeof s !== 'string' || s.length % 4 !== 0)
+    throw invalidBase64()
+
+  /* fromBase64, Buffer and atob skip whitespace, which makes the output short */
+  if (typeof Uint8Array.fromBase64 === 'function') {
+    let ui8
+
+    try {
+      ui8 = Uint8Array.fromBase64(s)
+    } catch(error) {
+      throw invalidBase64()
+    }
+    if (ui8.byteLength !== decodedLength(s))
+      throw invalidBase64()
+    return ui8
+  }
+
+  if (typeof Buffer === 'function' && typeof Buffer.from === 'function') {
+    /* Buffer also skips other characters which are not base64 digits */
+    const buf = Buffer.from(s, 'base64')
+    if (buf.byteLength !== decodedLength(s))
+      throw invalidBase64()
+    if (buf.byteOffset === 0 && buf.byteLength === buf.buffer.byteLength)
+      return new Uint8Array(buf.buffer)
+    return new Uint8Array(buf) /* small Buffers share a pool; copy out of it */
+  }
+
+  if (typeof atob === 'function') {
+    let bin
+
+    try {
+      bin = atob(s)
+    } catch(error) {
+      throw invalidBase64()
+    }
+    if (bin.length !== decodedLength(s))
+      throw invalidBase64()
+
+    const ui8 = new Uint8Array(bin.length)
+    for (let i=0; i < bin.length; i++)
+      ui8[i] = bin.charCodeAt(i)
+    return ui8
+  }
+
+  return decodeBase64$js(s)
+}
+
+function invalidBase64() {
+  return new Error('Invalid base64 encoding')
+}
+
+/** Number of bytes encoded by a base64 string whose length is a multiple of 4 */
+function decodedLength(s) {
+  const padding = s.endsWith('==') ? 2 : (s.endsWith('=') ? 1 : 0)
+  return (s.length / 4) * 3 - padding
+}
+
+/** Make a string from an array of char codes, mss codes at a time */
+function stringFromCharCodes(codes, mss) {
+  let segments = []
+
+  for (let i=0; i < codes.length; i += mss)
+    segments.push(String.fromCharCode.apply(null, codes.subarray(i, i + mss)))
+
+  return segments.join('')
+}
+
+/** Encode the bytes in a Uint8Array as base64, on platforms with no native base64 */
+function encodeBase64$js(ui8, mss) {
+  const out = new Uint8Array(Math.ceil(ui8.length / 3) * 4)
+  const whole = ui8.length - (ui8.length % 3)
+  let j = 0
+
+  if (!base64Codes) {
+    base64Codes = new Uint8Array(64)
+    for (let i=0; i < 64; i++)
+      base64Codes[i] = base64Chars.charCodeAt(i)
+  }
+
+  for (let i=0; i < whole; i += 3) {
+    const n = (ui8[i] << 16) | (ui8[i + 1] << 8) | ui8[i + 2]
+
+    out[j++] = base64Codes[(n >> 18) & 63]
+    out[j++] = base64Codes[(n >> 12) & 63]
+    out[j++] = base64Codes[(n >> 6) & 63]
+    out[j++] = base64Codes[n & 63]
+  }
+
+  if (whole < ui8.length) {
+    const n = (ui8[whole] << 16) | ((whole + 1 < ui8.length ? ui8[whole + 1] : 0) << 8)
+
+    out[j++] = base64Codes[(n >> 18) & 63]
+    out[j++] = base64Codes[(n >> 12) & 63]
+    out[j++] = whole + 1 < ui8.length ? base64Codes[(n >> 6) & 63] : 61 /* = */
+    out[j++] = 61 /* = */
+  }
+
+  return stringFromCharCodes(out, mss)
+}
+
+/** Decode a base64 string, on platforms with no native base64 */
+function decodeBase64$js(s) {
+  const ui8 = new Uint8Array(decodedLength(s))
+  const padded = s.endsWith('=') ? s.length - 4 : s.length /* where the padded quad starts */
+  let bad = 0
+
+  if (!base64Values) {
+    base64Values = new Uint8Array(128).fill(255)
+    for (let i=0; i < base64Chars.length; i++)
+      base64Values[base64Chars.charCodeAt(i)] = i
+  }
+
+  function value(i) {
+    const c = s.charCodeAt(i)
+    return c < 128 ? base64Values[c] : 255
+  }
+
+  let j = 0
+  for (let i=0; i < padded; i += 4) {
+    const a = value(i), b = value(i + 1), c = value(i + 2), d = value(i + 3)
+
+    bad |= a | b | c | d
+    ui8[j++] = (a << 2) | (b >> 4)
+    ui8[j++] = ((b & 15) << 4) | (c >> 2)
+    ui8[j++] = ((c & 3) << 6) | d
+  }
+
+  if (padded < s.length) {
+    const a = value(padded), b = value(padded + 1)
+
+    bad |= a | b
+    ui8[j++] = (a << 2) | (b >> 4)
+    if (j < ui8.length) {
+      const c = value(padded + 2)
+
+      bad |= c
+      ui8[j++] = ((b & 15) << 4) | (c >> 2)
+    }
+  }
+
+  if (bad & 0x80)
+    throw invalidBase64()
+
+  return ui8
 }
 
 /* JSON has no NaN, Infinity or -0; typed array constructors convert these strings back */
@@ -1206,25 +1524,40 @@ KVIN.prototype.prepare$Set = function prepare$Set (seen, set, where) {
   };
 }
 
-KVIN.prototype.unprepare$Set = function prepare$Set (seen, po, position) {
-  const arr = this.unprepare$Array(seen, po.set, position);
-  return new Set(arr);
+KVIN.prototype.unprepare$Set = function unprepare$Set (seen, po, position) {
+  const set = new Set();
+  for (let element of this.unprepare$Array(seen, po.set, position, set))
+    set.add(element);
+  return set;
 }
+
+/* Prepared promises are empty until they settle, so they must not be run-length encoded as repeats */
+const promisePlaceholders = new WeakSet();
 
 KVIN.prototype.prepare$Promise = function prepare$Promise(seen, promise, where)
 {
   if (!seen.promises)
     throw new Error(`synchronous invocation cannot marshal Promise ${where}`);
   const ret = { /* placeholder */ };
-  promise
-    .catch(error => ret.reject  = this.prepare(seen, error, where + '$reject'))
-    .then (value => ret.resolve = this.prepare(seen, value, where + '$resolve'));
-  seen.promises.push(promise);
+  promisePlaceholders.add(ret);
+
+  /* Outcomes settle after the synchronous part of marshal has finished, so seen holds the whole
+   * graph by then. Each outcome is prepared against its own copy, so its back-references to the
+   * graph are valid no matter in which order promises settle. */
+  const prepareOutcome = (how, value) => {
+    const scope = seen.slice();
+    scope.promises = seen.promises;
+    ret[how] = this.prepare(scope, value, where + '$' + how);
+  };
+  seen.promises.push(promise.then(value => prepareOutcome('resolve', value),
+                                  error => prepareOutcome('reject',  error)));
   return ret;
 }
 
 KVIN.prototype.prepare$boxedPrimitive = function prepare$boxedPrimitive (o) {
-  return { ctr: this.ctors.indexOf(o.constructor), arg: o.toString() }
+  /* new Boolean('false') is true; Numbers stay strings so that NaN and Infinity survive JSON */
+  const arg = o.constructor === this.standardObjects.Boolean ? o.valueOf() : o.toString();
+  return { ctr: this.ctors.indexOf(o.constructor), arg }
 }
 
 function prepare$bigint (n) {
@@ -1256,6 +1589,7 @@ function prepare$undefined (_o) {
   return { undefined: true }
 }
 
+/* A symbol without a description is written with null, since JSON.stringify drops undefined properties */
 function prepare$symbol(o, seen)
 {
   var i;
@@ -1264,7 +1598,7 @@ function prepare$symbol(o, seen)
   else
   {
     seen.push(o);
-    return { symbol: o.description };
+    return { symbol: o.description === undefined ? null : o.description };
   }
 }
 
@@ -1292,7 +1626,14 @@ KVIN.prototype.marshalAsync = async function serialize$$marshalAsync(value)
   seen.promises = [];
 
   const marshalledObject = this.marshal(value, seen);
-  await Promise.allSettled(seen.promises);
+
+  /* preparing an outcome can find more promises */
+  for (let settled = 0; settled < seen.promises.length;)
+  {
+    const batch = seen.promises.slice(settled);
+    settled = seen.promises.length;
+    await Promise.allSettled(batch);
+  }
   return marshalledObject;
 }
 
@@ -1314,11 +1655,16 @@ KVIN.prototype.unmarshal = function serialize$$unmarshal (obj) {
     case 'v7':
     case 'v8':
     case 'v9':
+    case 'v10':
       break
     default:
       throw new Error(`Cannot unmarshal ${obj._serializeVerId} objects - please update Kvin`)
   }
-  return this.unprepare([], obj.what, 'top')
+  const seen = [];
+  seen.pending = [];
+  const value = this.unprepare(seen, obj.what, 'top');
+  settlePending(seen);
+  return value;
 }
 
 /** Serialize a value.
@@ -1350,7 +1696,7 @@ KVIN.prototype.deserialize = function deserialize (str) {
   return this.unmarshal(JSON.parse(str))
 }
 
-KVIN.prototype.serializeVerId = 'v9';
+KVIN.prototype.serializeVerId = 'v10';
 
 /* JSON-like interface */
 KVIN.prototype.parse = KVIN.prototype.deserialize;

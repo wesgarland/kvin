@@ -1,0 +1,24 @@
+#! /usr/bin/env node
+/**
+ * @file     context-arraybuffer-date.simple
+ *           A KVIN instantiated with another context's constructors serializes that context's
+ *           bare ArrayBuffers with their contents, and its invalid Dates as invalid.
+ */
+const assert = require('assert');
+const vm = require('vm');
+const { KVIN } = require('../kvin');
+
+const ctx = vm.createContext({});
+const ctors = vm.runInContext('({ Object, Array, ArrayBuffer, Date, Uint8Array, Boolean })', ctx);
+const kvin = new KVIN(ctors);
+const [ab, invalid, valid] = vm.runInContext(
+  '[ new Uint8Array([1, 2, 3, 255]).buffer, new Date(NaN), new Date(1700000000123) ]', ctx);
+
+const [AB, I, V] = kvin.deserialize(kvin.serialize([ab, invalid, valid]));
+assert(AB instanceof ctors.ArrayBuffer);
+assert.deepStrictEqual(Array.from(new Uint8Array(AB)), [1, 2, 3, 255]);
+assert(I instanceof ctors.Date);
+assert(Number.isNaN(I.getTime()), `invalid date became ${I}`);
+assert.strictEqual(V.getTime(), 1700000000123);
+
+console.log('pass');

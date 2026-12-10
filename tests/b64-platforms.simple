@@ -1,0 +1,61 @@
+#! /usr/bin/env node
+/**
+ * @file        b64-platforms.simple
+ *              Test which ensures that KVIN's base64 produces the same output, and decodes the same
+ *              input, on every platform: with Buffer (Node.js), with only atob and btoa (browsers), and
+ *              with neither (bare evaluators).
+ * @date        Dec 2026
+ */
+'use strict';
+
+const assert = require('assert');
+const fs     = require('fs');
+const path   = require('path');
+const vm     = require('vm');
+const kvin   = require('../kvin');
+
+/* Load kvin.js as a script in a context which has only the globals given */
+function loadKvin(globals)
+{
+  const context = vm.createContext(Object.assign({}, globals));
+  const code = fs.readFileSync(path.resolve(__dirname, '../kvin.js'), 'utf8');
+
+  vm.runInContext(code, context);
+  return context.KVIN;
+}
+
+const platforms = {
+  'atob and btoa': loadKvin({ atob, btoa }),
+  'pure JS':       loadKvin({}),
+};
+
+for (const len of [ 0, 1, 2, 3, 4, 5, 63, 64, 65, 1000, 100003 ])
+{
+  const bytes = new Uint8Array(len);
+  for (let i = 0; i < len; i++)
+    bytes[i] = (i * 2654435761) >>> 24;
+
+  const expected = kvin.serialize(new Uint8Array(bytes));
+  for (const name of Object.keys(platforms))
+  {
+    const other = platforms[name];
+    const theirs = other.serialize(new other.KVIN().ctors[2].from(bytes));
+    const decoded = other.deserialize(expected);
+
+    assert.equal(theirs, expected, `${name} encodes ${len} bytes as Node.js does`);
+    assert.deepEqual(Array.from(decoded), Array.from(bytes), `${name} decodes ${len} bytes`);
+  }
+}
+
+for (const bad of [ 'A=QI', 'AQ!D', 'AQ\u00e9D', 'A===', 'AQI', 'AQID AQI' ])
+{
+  const serialized = JSON.stringify({ _serializeVerId: 'v10', what: { ctr: 2, b64: bad } });
+
+  assert.throws(() => kvin.deserialize(serialized), /Invalid base64/, `Node.js rejects ${bad}`);
+  for (const name of Object.keys(platforms))
+  {
+    const message = `${name} rejects ${bad}`;
+    assert.throws(() => platforms[name].deserialize(serialized), /Invalid base64/, message);
+  }
+}
+console.log('pass');

@@ -1,0 +1,70 @@
+#! /usr/bin/env node
+/**
+ * @file        b64.simple
+ *              Test which ensures that TypedArrays, DataViews, ArrayBuffers and Buffers survive the
+ *              b64 encoding, KVIN's default from v10, at every length from 0 to 1100 bytes and through
+ *              views which start part way into their ArrayBuffer.
+ * @date        Dec 2026
+ */
+'use strict';
+
+const assert = require('assert');
+const kvin = require('../kvin');
+
+const typedArrays = [ Int8Array, Uint8Array, Uint8ClampedArray, Int16Array, Uint16Array, Int32Array,
+                      Uint32Array, Float32Array, Float64Array, BigInt64Array, BigUint64Array ];
+
+function bytesOf(value)
+{
+  if (ArrayBuffer.isView(value))
+    return Buffer.from(value.buffer, value.byteOffset, value.byteLength);
+  return Buffer.from(value);
+}
+
+function roundTrip(value, label)
+{
+  const marshaled = kvin.marshal(value);
+  const back = kvin.unmarshal(JSON.parse(JSON.stringify(marshaled)));
+
+  assert.equal(marshaled._serializeVerId, 'v10', label);
+  assert.equal(back.constructor, value.constructor, label);
+  assert.ok(bytesOf(back).equals(bytesOf(value)), label);
+  if (value.byteLength >= kvin.typedArrayPackThreshold)
+    assert.ok(marshaled.what.hasOwnProperty('b64'), label + ' is b64');
+  return back;
+}
+
+const bytes = new Uint8Array(1100 + 8);
+for (let i = 0; i < bytes.length; i++)
+  bytes[i] = (i * 2654435761) >>> 24;
+
+for (let len = 0; len <= 1100; len++)
+{
+  const buf = bytes.slice(0, len).buffer;
+
+  roundTrip(buf, `ArrayBuffer(${len})`);
+  roundTrip(new DataView(bytes.buffer, 3, len), `DataView(${len})`);
+  roundTrip(Buffer.from(bytes.buffer, 1, len), `Buffer(${len})`);
+  for (const ctor of typedArrays)
+  {
+    if (len % ctor.BYTES_PER_ELEMENT)
+      continue;
+    roundTrip(new ctor(buf), `${ctor.name}(${len})`);
+    roundTrip(new ctor(bytes.buffer, 8, len / ctor.BYTES_PER_ELEMENT), `${ctor.name}(${len}) at 8`);
+  }
+}
+
+const specials = new Float64Array([ NaN, Infinity, -Infinity, -0, Math.PI, 1e-300, 0, 0, 0 ]);
+const f64 = roundTrip(specials, 'Float64Array specials');
+assert.ok(Object.is(f64[3], -0));
+
+const shared = new Uint8Array([ 1, 2, 3, 4, 5, 6, 7, 8, 9 ]);
+const [ a, b ] = kvin.deserialize(kvin.serialize([ shared, shared ]));
+assert.equal(a, b, 'the same TypedArray twice is one TypedArray after unmarshal');
+
+for (const bad of [ 'AQI', 'AQ!D', 'A=QI', 'AQID AQI' ])
+{
+  const marshaled = { _serializeVerId: 'v10', what: { ctr: 2, b64: bad } };
+  assert.throws(() => kvin.unmarshal(marshaled), /Invalid base64/, bad);
+}
+console.log('pass');

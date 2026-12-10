@@ -1,0 +1,31 @@
+#! /usr/bin/env node
+/**
+ * @file     symbol-description.simple
+ *           Symbols with descriptions round-trip, and symbols without descriptions, which KVIN v10
+ *           serializes as { symbol: null }, deserialize; v10 output round-trips them.
+ */
+const assert = require('assert');
+const kvin = require('../kvin');
+
+const r = kvin.deserialize(kvin.serialize([Symbol(''), Symbol('null'), Symbol('a')]));
+assert.strictEqual(typeof r[0], 'symbol');
+assert.strictEqual(r[0].description, '');
+assert.strictEqual(r[1].description, 'null');
+assert.strictEqual(r[2].description, 'a');
+
+const v10 = '{"_serializeVerId":"v9","what":{"arr":[{"symbol":null},{"symbol":"a"},{"seen":1}]}}';
+const [plain, described, again] = kvin.deserialize(v10);
+assert.strictEqual(typeof plain, 'symbol');
+assert.strictEqual(plain.description, undefined);
+assert.strictEqual(described.description, 'a');
+assert.strictEqual(again, plain);
+
+assert.strictEqual(kvin.serializeVerId, 'v10');
+const out = kvin.serialize([Symbol(), Symbol('a')]);
+assert.ok(out.includes('{"symbol":null}'), out);
+const [none, a] = kvin.deserialize(out);
+assert.strictEqual(typeof none, 'symbol');
+assert.strictEqual(none.description, undefined);
+assert.strictEqual(a.description, 'a');
+
+console.log('pass');

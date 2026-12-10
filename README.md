@@ -14,7 +14,7 @@ network or storage to disk in a way that co-exists peacefully with JSON, but it 
 data types, including:
 
 * undefined, null, NaN, Infinity, -Infinity, -0
-* Typed Arrays (Float64Array, Int64Array, etc)
+* Typed Arrays (Float64Array, Int64Array, etc), DataViews and ArrayBuffers
 * Object graphs with cycles
 * Arrays with enumerable, non-numeric properties
 * Sparse Arrays
@@ -87,18 +87,20 @@ cycles in less-common interpreters, such as Rhino and the NJS/NGS ES3 platform b
 There may be different ways to encode the same data when marshaling; these techniques can sometimes be chosen by heuristic
 or performance tuning properties, but every possible encoding can be decoded by the unmarshal code.
 
-Typed Arrays are encoded by encoding the direct underlying bits into 8-bit characters which then wind up as UTF-8 strings. There 
-is vestigial support for a more efficient UTF-16 encoding, however we have found practical problems related to networking stacks
-rewriting unpaired surrogates as "invalid" codepoints.  This may be revisited in the future, as it should shrink eventual payload
-size.
+Typed Arrays, DataViews and ArrayBuffers are encoded as base64 (the b64 encoding), using the platform's own base64 where it has
+one. Before v10, they were encoded as strings of 8-bit characters (ab8), or 16-bit characters (ab16), optionally leaving out runs
+of zeroes (isl8 and isl16). Those encodings are still produced when `abEncoding` (and `islEncoding`) is set, and are
+always decoded. KVIN v10 output is v10 only; output for KVIN v9 readers comes from KVIN 9.  They are slower than base64, and larger once JSON escapes their control
+characters and UTF-8 encodes their high bytes; the ab16 encodings also run into networking stacks rewriting unpaired surrogates
+as "invalid" codepoints.
 
 Symbols are encoded so references to the same symbol within the marshalled object will be decoded to the same symbol
 
 ### Compression
 We recommend transmitting all data over the network compressed at the network layer (e.g. content-transfer-encoding: gzip). The
-serializer, in certain modes, will do a sort of "run length limited" encoding on Typed Array data; specifically, the islz
-"Islands of Zero" encoding is optimized for mostly-empty blocks of memory (our initial use for this library was for images
-in an astrophysics application).  
+serializer, when `islEncoding` is set, will do a sort of "run length limited" encoding on Typed Array data; specifically, the
+isl8 and isl16 "Islands of Zero" encodings are optimized for mostly-empty blocks of memory (our initial use for this library was
+for images in an astrophysics application).  
 
 ### Interoperation with JSON
 KVIN and JSON go together like peas and carrots. If you are creating a payload object which will be stringified by JSON in the
@@ -158,7 +160,9 @@ kvin.serialize({foo: "bar"});
 | Property                | Default | Description
 |-------------------------|---------|---------------------------------------------------------
 | tune                    |         | Set to "speed" for fast operation, or "size" for small operation. Default value, undefined, balances both.
-| typedArrayPackThreshold | 8       | When to start trying to use islands-of-zeros encoding; bigger numbers mean faster encoding/decoding but longer strings.
+| abEncoding              | false   | When true, encode Typed Arrays with the ab8 and ab16 encodings instead of base64
+| islEncoding             | false   | When true, along with abEncoding, allow the isl8 and isl16 (islands of zeroes) encodings
+| typedArrayPackThreshold | 8       | Typed Arrays smaller than this many bytes may be encoded as arrays of numbers instead.
 | scanArrayThreshold      | 8       | When to start trying to use sparse-array representation for Arrays; bigger numbers mean faster encoding/decoding but longer strings.
 
 ## Advanced Topics
