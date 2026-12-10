@@ -860,7 +860,7 @@ KVIN.prototype.prepare =  function prepare (seen, o, where) {
     return prepare$bigint(o)
   }
   if (typeof o === 'symbol')
-    return prepare$symbol(o, seen);
+    return prepare$symbol(o, seen, this.serializeVerId === 'v9');
 
   if (this.isPrimitiveLike(o, seen)) {
     if (!Array.isArray(o) || o.length < this.scanArrayThreshold)
@@ -975,7 +975,7 @@ KVIN.prototype.prepare =  function prepare (seen, o, where) {
         po[prop] = prepare$primitive(o[prop], where + '.' + prop)
         break
       case 'symbol':
-        po[prop] = prepare$symbol(o[prop], seen);
+        po[prop] = prepare$symbol(o[prop], seen, this.serializeVerId === 'v9');
         break;
       case 'undefined':
         po[prop] = prepare$undefined(o[prop])
@@ -1555,7 +1555,9 @@ function prepare$undefined (_o) {
   return { undefined: true }
 }
 
-function prepare$symbol(o, seen)
+/* v9 output writes the description as is, as KVIN 9.2 does; v10 writes null for a symbol without one,
+ * since JSON.stringify drops undefined properties */
+function prepare$symbol(o, seen, v9)
 {
   var i;
   if ((i = seen.indexOf(o)) !== -1)
@@ -1563,7 +1565,9 @@ function prepare$symbol(o, seen)
   else
   {
     seen.push(o);
-    return { symbol: o.description };
+    if (v9)
+      return { symbol: o.description };
+    return { symbol: o.description === undefined ? null : o.description };
   }
 }
 
