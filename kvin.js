@@ -877,7 +877,7 @@ KVIN.prototype.prepare =  function prepare (seen, o, where) {
     return this.prepare$ArrayBuffer(o)
   }
   if (o.constructor === this.standardObjects.ArrayBuffer) {
-    /* by name: KVIN 9.0 and 9.1 decode this as an empty ArrayBuffer and throw on a constructor number */
+    /* ctr by name, which KVIN 9.0 and 9.1 decode as an empty ArrayBuffer */
     return Object.assign(this.prepare$ArrayBuffer8(new Uint8Array(o)), { ctr: 'ArrayBuffer' })
   }
   if (o.constructor === Map) {
