@@ -89,8 +89,8 @@ or performance tuning properties, but every possible encoding can be decoded by 
 
 Typed Arrays, DataViews and ArrayBuffers are encoded as base64 (the b64 encoding), using the platform's own base64 where it has
 one. Before v10, they were encoded as strings of 8-bit characters (ab8), or 16-bit characters (ab16), optionally leaving out runs
-of zeroes (isl8 and isl16). Those encodings are still produced when `abEncoding` (and `islEncoding`) is set, or when
-`serializeVerId` is `'v9'`, and are always decoded.  They are slower than base64, and larger once JSON escapes their control
+of zeroes (isl8 and isl16). Those encodings are still produced when `abEncoding` (and `islEncoding`) is set, and are
+always decoded. KVIN v10 output is v10 only; output for KVIN v9 readers comes from KVIN 9.  They are slower than base64, and larger once JSON escapes their control
 characters and UTF-8 encodes their high bytes; the ab16 encodings also run into networking stacks rewriting unpaired surrogates
 as "invalid" codepoints.
 
@@ -155,7 +155,6 @@ kvin.serialize({foo: "bar"});
 | constructorAllowlist    |         | Array which is a list of non-standard global constructors that KVIN will try to deserialize
 | userCtors               | {}      | Dictionary; keys are constructor names, values are constructor functions for user-defined classes
 | makeFunctions           | false   | When true allows Kvin to deserialize Functions
-| serializeVerId          | 'v10'   | Set to 'v9' to produce output that KVIN v9 can read
 
 #### Tuning Values
 | Property                | Default | Description

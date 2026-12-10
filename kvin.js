@@ -166,8 +166,7 @@ KVIN.prototype.maxFunArgs = 30000;
 KVIN.prototype.maxReRepeat = 5000;
 
 /* Set abEncoding = true to encode TypedArrays with the ab8 and ab16 encodings (strings of 8- and
- * 16-bit characters) instead of base64. These encodings are used regardless when serializeVerId is
- * 'v9', because KVIN v9 cannot decode base64. Every encoding is always decoded.
+ * 16-bit characters) instead of base64. Every encoding is always decoded.
  */
 KVIN.prototype.abEncoding = false;
 
@@ -860,7 +859,7 @@ KVIN.prototype.prepare =  function prepare (seen, o, where) {
     return prepare$bigint(o)
   }
   if (typeof o === 'symbol')
-    return prepare$symbol(o, seen, this.serializeVerId === 'v9');
+    return prepare$symbol(o, seen);
 
   if (this.isPrimitiveLike(o, seen)) {
     if (!Array.isArray(o) || o.length < this.scanArrayThreshold)
@@ -882,8 +881,6 @@ KVIN.prototype.prepare =  function prepare (seen, o, where) {
     return this.prepare$ArrayBuffer(o)
   }
   if (o.constructor === this.standardObjects.ArrayBuffer) {
-    if (this.serializeVerId === 'v9')
-      return Object.assign(this.prepare$ArrayBuffer8(new Uint8Array(o)), { ctr: this.ctors.indexOf(this.standardObjects.ArrayBuffer) })
     return this.prepare$ArrayBuffer(o)
   }
   if (o.constructor === Map) {
@@ -975,7 +972,7 @@ KVIN.prototype.prepare =  function prepare (seen, o, where) {
         po[prop] = prepare$primitive(o[prop], where + '.' + prop)
         break
       case 'symbol':
-        po[prop] = prepare$symbol(o[prop], seen, this.serializeVerId === 'v9');
+        po[prop] = prepare$symbol(o[prop], seen);
         break;
       case 'undefined':
         po[prop] = prepare$undefined(o[prop])
@@ -1273,7 +1270,7 @@ KVIN.prototype.prepare$ArrayBuffer = function prepare$ArrayBuffer (o) {
 
   naiveJSONLen = (naive && naive.ctr !== -1) ? JSON.stringify(naive).length : Infinity
 
-  if (!this.abEncoding && this.serializeVerId !== 'v9') {
+  if (!this.abEncoding) {
     b64 = { ctr, b64: this.encodeBase64(new Uint8Array(view.buffer, view.byteOffset, view.byteLength)) }
     if (naive && naiveJSONLen < JSON.stringify(b64).length) {
       return naive
@@ -1555,9 +1552,8 @@ function prepare$undefined (_o) {
   return { undefined: true }
 }
 
-/* v9 output writes the description as is, as KVIN 9.2 does; v10 writes null for a symbol without one,
- * since JSON.stringify drops undefined properties */
-function prepare$symbol(o, seen, v9)
+/* A symbol without a description is written with null, since JSON.stringify drops undefined properties */
+function prepare$symbol(o, seen)
 {
   var i;
   if ((i = seen.indexOf(o)) !== -1)
@@ -1565,8 +1561,6 @@ function prepare$symbol(o, seen, v9)
   else
   {
     seen.push(o);
-    if (v9)
-      return { symbol: o.description };
     return { symbol: o.description === undefined ? null : o.description };
   }
 }
@@ -1654,9 +1648,6 @@ KVIN.prototype.deserialize = function deserialize (str) {
   return this.unmarshal(JSON.parse(str))
 }
 
-/* Set serializeVerId = 'v9' to produce output that KVIN v9 can read: TypedArrays, DataViews and
- * ArrayBuffers are encoded with ab8 or ab16 rather than base64, as KVIN 9.2 does.
- */
 KVIN.prototype.serializeVerId = 'v10';
 
 /* JSON-like interface */
