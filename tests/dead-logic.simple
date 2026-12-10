@@ -1,19 +1,18 @@
 #! /usr/bin/env node
 /**
  * @file     dead-logic.simple
- *           Primitives are stored without a wrapper, small typed arrays may use the plain number
- *           list encoding, and large runs inside sparse arrays round-trip.
+ *           Primitives are stored wrapped in raw and small typed arrays as ab8 unless tuned, as
+ *           KVIN 1.2 writes them, and large runs inside sparse arrays round-trip.
  */
 const assert = require('assert');
 const kvin = require('../kvin');
 
-assert.strictEqual(kvin.marshal('a').what, 'a');
-assert.strictEqual(kvin.marshal(true).what, true);
+assert.deepStrictEqual(kvin.marshal('a').what, { raw: 'a' });
+assert.deepStrictEqual(kvin.marshal(true).what, { raw: true });
 assert.deepStrictEqual(kvin.deserialize(kvin.serialize({ s: 'x' })), { s: 'x' });
 assert.deepStrictEqual(kvin.deserialize(kvin.serialize(['a', 'a', true, null, { s: 'x' }])), ['a', 'a', true, null, { s: 'x' }]);
 
-/* below typedArrayPackThreshold bytes */
-assert.deepStrictEqual(kvin.marshal(new Uint8Array([1, 2])).what.arg, [1, 2]);
+assert.ok(kvin.marshal(new Uint8Array([1, 2])).what.ab8 !== undefined);
 for (const value of [NaN, -0, Infinity])
 {
   const small = new Float32Array([value]);

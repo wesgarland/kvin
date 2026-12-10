@@ -1123,15 +1123,14 @@ KVIN.prototype.prepare$ArrayBuffer8 = function prepare$ArrayBuffer8 (o) {
  *
  *  "speed" - only do naive encoding: floats get represented as byte-per-digit strings
  *  "size" - try the naive, ab8, and ab16 encodings; pick the smallest
- *  neither - try the naive encoding if under typedArrayPackThreshold and use if smaller than
- *            ab8; otherwise, use ab8
+ *  neither - ab8, as KVIN 1.2 writes it
  */
 KVIN.prototype.prepare$ArrayBuffer = function prepare$ArrayBuffer (o) {
   let naive, naiveJSONLen;
   let ab8, ab8JSONLen;
   let ab16, ab16JSONLen;
 
-  if (this.tune === "speed" || this.tune === "size" || (o.byteLength < this.typedArrayPackThreshold)) {
+  if (this.tune === "speed" || this.tune === "size") {
     naive = { ctr: this.ctors.indexOf(o.constructor), arg: Array.prototype.map.call(o, jsonSafeNumber) }
     if (this.tune === "speed") {
       return naive
@@ -1142,9 +1141,6 @@ KVIN.prototype.prepare$ArrayBuffer = function prepare$ArrayBuffer (o) {
 
   ab8 = this.prepare$ArrayBuffer8(o)
   if (this.tune !== "size") {
-    if (naive && naive.ctr !== -1 && naiveJSONLen < JSON.stringify(ab8).length) {
-      return naive
-    }
     return ab8
   }
 
@@ -1212,14 +1208,8 @@ function prepare$number (n) {
   return n;
 }
     
-/* Store primitives and sort-of-primitives (like object literals) directly */
+/* Store primitives and sort-of-primitives (like object literals) wrapped in raw, as KVIN 1.2 writes them */
 function prepare$primitive (primitive, _where) {
-  switch (typeof primitive) {
-    case 'boolean':
-    case 'number': /* not all cases, see prepare$number */
-    case 'string':
-      return primitive;
-  }
   return { raw: primitive };
 }
 
